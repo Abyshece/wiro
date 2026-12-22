@@ -1,0 +1,25 @@
+{
+  "name": "wiro",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "node --watch server/main.ts --dev",
+    "build": "tsc && vite build",
+    "start": "node server/main.ts",
+    "test": "node --test test/*.test.ts",
+    "make-admin": "node server/make-admin.ts"
+  },
+  "dependencies": {
+    "@fontsource-variable/onest": "^5.3.2",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5"
+  }
+}

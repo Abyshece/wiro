@@ -1,0 +1,251 @@
+import { BOARD, type Box, type Draft, type Item } from '../shared/protocol.ts'
+import { selectedItem, state } from './state.ts'
+import { FONT, LINE, fitSticky, wrap, type Layout } from './text.ts'
+
+export const canvas = document.querySelector<HTMLCanvasElement>('#board')!
+const ctx = canvas.getContext('2d')!
+const ACCENT = '#3F5BF6'
+
+const layouts = new WeakMap<Draft, Layout & { key: string }>()
+const paths = new WeakMap<Draft, Path2D>()
+let queued = false
+let afterRender = () => {}
+
+export const onRender = (f: () => void) => void (afterRender = f)
+export function redraw() {
+  if (queued) return
+  queued = true
+  requestAnimationFrame(() => {
+    queued = false
+    render()
+    afterRender()
+  })
+}
+
+export const toWorld = (sx: number, sy: number) => ({ x: state.camera.x + sx / state.camera.z, y: state.camera.y + sy / state.camera.z })
+export const toScreen = (x: number, y: number) => ({ x: (x - state.camera.x) * state.camera.z, y: (y - state.camera.y) * state.camera.z })
+export const viewBox = (): Box => ({ x: state.camera.x, y: state.camera.y, w: innerWidth / state.camera.z, h: innerHeight / state.camera.z })
+const overlaps = (a: Box, b: Box, pad = 0) => a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad
+
+function layoutOf(item: Draft) {
+  const key = `${item.text}|${item.w}|${item.size}|${fontVersion}`
+  let l = layouts.get(item)
+  if (l?.key !== key) {
+    l = { key, ...(item.kind === 'sticky' ? fitSticky(item.text, item.w) : { size: item.size, lines: wrap(item.text, item.size, item.w) }) }
+    layouts.set(item, l)
+  }
+  return l
+}
+
+function trace(path: Path2D | CanvasRenderingContext2D, p: number[]) {
+  path.moveTo(p[0], p[1])
+  for (let i = 2; i < p.length - 2; i += 2) path.quadraticCurveTo(p[i], p[i + 1], (p[i] + p[i + 2]) / 2, (p[i + 1] + p[i + 3]) / 2)
+  path.lineTo(p[p.length - 2], p[p.length - 1])
+}
+
+function drawItem(item: Draft) {
+  const { x, y, w, h, kind, color, size } = item
+  ctx.strokeStyle = ctx.fillStyle = color
+  ctx.lineWidth = size
+  ctx.lineCap = ctx.lineJoin = 'round'
+
+  if (kind === 'pen') {
+    let path = item === state.drawing ? undefined : paths.get(item)
+    if (!path) {
+      path = new Path2D()
+      trace(path, item.points)
+      paths.set(item, path)
+    }
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.stroke(path)
+    ctx.restore()
+  } else if (kind === 'arrow') {
+    const [x1, y1, x2, y2] = item.points
+    const angle = Math.atan2(y2 - y1, x2 - x1)
+    const head = Math.min(size * 5, Math.hypot(x2 - x1, y2 - y1) / 2)
+    ctx.beginPath()
+    ctx.moveTo(x + x1, y + y1)
+    ctx.lineTo(x + x2, y + y2)
+    for (const side of [-0.5, 0.5]) {
+      ctx.moveTo(x + x2, y + y2)
+      ctx.lineTo(x + x2 - head * Math.cos(angle + side), y + y2 - head * Math.sin(angle + side))
+    }
+    ctx.stroke()
+  } else if (kind === 'rect') {
+    ctx.beginPath()
+    ctx.roundRect(x, y, w, h, Math.min(size * 2, w / 2, h / 2))
+    ctx.stroke()
+  } else if (kind === 'ellipse') {
+    ctx.beginPath()
+    ctx.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2)
+    ctx.stroke()
+  } else if (kind === 'emoji') {
+    ctx.fillStyle = '#000'
+    ctx.font = `${w * 0.84}px ${FONT}`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(item.text, x + w / 2, y + h * 0.54)
+  } else {
+    if (kind === 'sticky') {
+      ctx.save()
+      ctx.shadowColor = 'rgba(27, 29, 41, 0.2)'
+      ctx.shadowBlur = w * 0.06 * state.camera.z * devicePixelRatio
+      ctx.shadowOffsetY = w * 0.025 * state.camera.z * devicePixelRatio
+      ctx.fillRect(x, y, w, h)
+      ctx.restore()
+      ctx.fillStyle = '#1B1D29'
+    }
+    if (item === state.editing) return // the text box is on top of it
+    const { size: font, lines } = layoutOf(item)
+    if (font * state.camera.z < 2) return // too small to read, so don't spend time on it
+    const centered = kind === 'sticky'
+    ctx.font = `500 ${font}px ${FONT}`
+    ctx.textAlign = centered ? 'center' : 'left'
+    ctx.textBaseline = 'middle'
+    const top = centered ? y + (h - lines.length * font * LINE) / 2 : y
+    lines.forEach((l, i) => ctx.fillText(l.trimEnd(), centered ? x + w / 2 : x, top + (i + 0.5) * font * LINE))
+  }
+}
+
+function drawBackground() {
+  const { x, y, z } = state.camera
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+  ctx.fillStyle = '#DCDCDF'
+  ctx.fillRect(0, 0, innerWidth, innerHeight)
+  ctx.setTransform(z * devicePixelRatio, 0, 0, z * devicePixelRatio, -x * z * devicePixelRatio, -y * z * devicePixelRatio)
+  ctx.fillStyle = '#F2F2F2'
+  ctx.fillRect(0, 0, BOARD.w, BOARD.h)
+
+  // Dots stay a comfortable distance apart at any zoom.
+  let gap = 25
+  while (gap * z < 18) gap *= 2
+  const view = viewBox()
+  const r = 1.1 / z
+  ctx.fillStyle = '#CBCBD0'
+  for (let gx = Math.max(gap, Math.ceil(view.x / gap) * gap); gx < Math.min(BOARD.w, view.x + view.w); gx += gap)
+    for (let gy = Math.max(gap, Math.ceil(view.y / gap) * gap); gy < Math.min(BOARD.h, view.y + view.h); gy += gap)
+      ctx.fillRect(gx - r, gy - r, r * 2, r * 2)
+
+  ctx.fillStyle = '#DDDDE1'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.font = `800 420px ${FONT}`
+  ctx.fillText('wiro', BOARD.w / 2, BOARD.h / 2 - 60)
+  ctx.font = `600 58px ${FONT}`
+  ctx.fillText('One open board for the whole world', BOARD.w / 2, BOARD.h / 2 + 210)
+}
+
+function drawCursors() {
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+  let moving = false
+  for (const c of state.cursors.values()) {
+    const dx = c.tx - c.x
+    const dy = c.ty - c.y
+    if (Math.hypot(dx, dy) * state.camera.z < 0.5) [c.x, c.y] = [c.tx, c.ty]
+    else {
+      c.x += dx * 0.3
+      c.y += dy * 0.3
+      moving = true
+    }
+    const { x, y } = toScreen(c.x, c.y)
+    if (x < -200 || y < -50 || x > innerWidth + 20 || y > innerHeight + 20) continue
+    ctx.save()
+    ctx.translate(x, y)
+    ctx.fillStyle = c.color
+    ctx.strokeStyle = '#fff'
+    ctx.lineWidth = 1.5
+    ctx.lineJoin = 'round'
+    ctx.beginPath()
+    ctx.moveTo(0, 0)
+    ctx.lineTo(16, 8.6)
+    ctx.lineTo(9, 10.6)
+    ctx.lineTo(5.4, 17.5)
+    ctx.closePath()
+    ctx.fill()
+    ctx.stroke()
+    ctx.font = `600 12px ${FONT}`
+    ctx.beginPath()
+    ctx.roundRect(13, 17, ctx.measureText(c.name).width + 14, 21, 5)
+    ctx.fill()
+    ctx.fillStyle = '#fff'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(c.name, 20, 28)
+    ctx.restore()
+  }
+  if (moving) redraw()
+}
+
+let fontVersion = 0
+document.fonts.load(`500 20px ${FONT}`).then(() => {
+  fontVersion++
+  redraw()
+})
+
+export const canResize = (i: Item) => i.owner === state.me?.id && !['pen', 'arrow', 'text'].includes(i.kind)
+
+function render() {
+  const [w, h] = [innerWidth * devicePixelRatio, innerHeight * devicePixelRatio].map(Math.round)
+  if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h]
+
+  drawBackground()
+  const view = viewBox()
+  for (const item of state.items.values()) if (overlaps(item, view, item.size)) drawItem(item)
+  for (const item of state.pending.values()) drawItem(item)
+  for (const c of state.cursors.values()) {
+    if (c.trail.length < 4) continue
+    ctx.strokeStyle = c.color
+    ctx.globalAlpha = 0.6
+    ctx.lineWidth = 3 / state.camera.z
+    ctx.lineCap = ctx.lineJoin = 'round'
+    ctx.beginPath()
+    trace(ctx, c.trail)
+    ctx.stroke()
+    ctx.globalAlpha = 1
+  }
+  if (state.drawing) drawItem(state.drawing)
+  if (state.editing && !('id' in state.editing)) drawItem(state.editing)
+
+  const sel = selectedItem()
+  if (sel) {
+    const { z } = state.camera
+    const pad = (sel.points.length ? sel.size / 2 : 0) + 4 / z
+    ctx.strokeStyle = sel.owner === state.me?.id ? ACCENT : '#868E96'
+    ctx.lineWidth = 1.5 / z
+    ctx.strokeRect(sel.x - pad, sel.y - pad, sel.w + pad * 2, sel.h + pad * 2)
+    if (canResize(sel)) {
+      ctx.fillStyle = '#fff'
+      ctx.beginPath()
+      ctx.arc(sel.x + sel.w + pad, sel.y + sel.h + pad, 5.5 / z, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+    }
+  }
+  drawCursors()
+}
+
+/** The topmost item under a point. Outlined shapes only count on their line, so things inside stay reachable. */
+export function itemAt(x: number, y: number): Item | undefined {
+  const slack = 7 / state.camera.z
+  return [...state.items.values()].reverse().find((i) => {
+    if (!overlaps(i, { x, y, w: 0, h: 0 }, slack + i.size / 2)) return false
+    const reach = i.size / 2 + slack
+    if (i.points.length) {
+      for (let p = 0; p < i.points.length - 2; p += 2) {
+        const [ax, ay, bx, by] = [i.x + i.points[p], i.y + i.points[p + 1], i.x + i.points[p + 2], i.y + i.points[p + 3]]
+        const len = (bx - ax) ** 2 + (by - ay) ** 2
+        const t = len ? Math.min(1, Math.max(0, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / len)) : 0
+        if (Math.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay)) <= reach) return true
+      }
+      return false
+    }
+    if (i.kind === 'rect') return !(x > i.x + reach && x < i.x + i.w - reach && y > i.y + reach && y < i.y + i.h - reach)
+    if (i.kind === 'ellipse') {
+      const [rx, ry] = [i.w / 2, i.h / 2]
+      const d = Math.hypot((x - i.x - rx) / rx, (y - i.y - ry) / ry)
+      return Math.abs(d - 1) * Math.min(rx, ry) <= reach
+    }
+    return true
+  })
+}

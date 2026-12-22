@@ -1,0 +1,292 @@
+import { BOARD, MAX_OPAQUE, MAX_POINTS, MAX_SIZE, type Draft, type Item, type Patch } from '../shared/protocol.ts'
+import { add, remember, remove, undo, update } from './actions.ts'
+import { pan, showAll, zoomTo } from './camera.ts'
+import { edit } from './editor.ts'
+import { send } from './net.ts'
+import { canResize, canvas, itemAt, redraw, toWorld } from './render.ts'
+import { selectedItem, state, type Tool } from './state.ts'
+
+type Gesture =
+  | { do: 'pan' }
+  | { do: 'pen' }
+  | { do: 'shape'; x: number; y: number }
+  | { do: 'move' | 'resize'; item: Item; before: Item; x: number; y: number; moved: boolean; sent: number }
+
+let gesture: Gesture | null = null
+let spaceDown = false
+let lastCursor = 0
+let last = { x: 0, y: 0 }
+const pointers = new Map<number, { x: number; y: number }>()
+
+let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void }
+export const onInput = (h: typeof ui) => void (ui = h)
+
+const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
+/** New things look about the same size on screen however far you're zoomed. */
+const scaled = (px: number, min: number, max: number) => clamp(px / state.camera.z, min, max)
+
+export function select(id: number | null) {
+  state.selected = id
+  ui.selectionChanged()
+  redraw()
+}
+
+const blank = (kind: Draft['kind'], x: number, y: number): Draft => ({
+  kind, x, y, w: 0, h: 0, text: '', points: [], size: scaled(state.penSize, 1, 80), color: state.inkColor,
+})
+
+function sendCursor(x: number, y: number, force = false) {
+  const now = performance.now()
+  if (!force && now - lastCursor < 50) return
+  lastCursor = now
+  const drawing = gesture?.do === 'pen' ? state.inkColor : ''
+  send({ t: 'cursor', x: clamp(x, 0, BOARD.w), y: clamp(y, 0, BOARD.h), ink: drawing })
+}
+
+function onHandle(item: Item, x: number, y: number) {
+  const { z } = state.camera
+  return canResize(item) && Math.hypot(x - item.x - item.w - 4 / z, y - item.y - item.h - 4 / z) < 12 / z
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (state.editing) {
+    // Clicking away finishes the text; it shouldn't also start something new.
+    ;(document.activeElement as HTMLElement).blur()
+    return e.preventDefault()
+  }
+  canvas.focus()
+  canvas.setPointerCapture(e.pointerId)
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  last = { x: e.clientX, y: e.clientY }
+  if (pointers.size === 2) {
+    // A second finger means pinch, so drop whatever the first one started.
+    state.drawing = null
+    gesture = null
+    return redraw()
+  }
+  const { x, y } = toWorld(e.clientX, e.clientY)
+  if (e.button === 1 || spaceDown) return void (gesture = { do: 'pan' })
+  if (e.button !== 0) return
+
+  const { tool } = state
+  if (tool === 'select') {
+    const current = selectedItem()
+    if (current && onHandle(current, x, y)) {
+      gesture = { do: 'resize', item: current, before: { ...current }, x, y, moved: false, sent: 0 }
+      return
+    }
+    const hit = itemAt(x, y)
+    select(hit?.id ?? null)
+    gesture = hit && hit.owner === state.me?.id ? { do: 'move', item: hit, before: { ...hit }, x, y, moved: false, sent: 0 } : { do: 'pan' }
+    return
+  }
+  if (!state.me) return ui.askToSignUp()
+  if (x < 0 || y < 0 || x > BOARD.w || y > BOARD.h) return
+
+  if (tool === 'sticky') {
+    e.preventDefault()
+    const w = scaled(180, 60, MAX_OPAQUE)
+    ui.setTool('select')
+    const place = (v: number, max: number) => clamp(v - w / 2, 0, max - w)
+    edit({ ...blank('sticky', place(x, BOARD.w), place(y, BOARD.h)), w, h: w, size: 1, color: state.stickyColor })
+  } else if (tool === 'text') {
+    e.preventDefault()
+    const size = scaled(24, 8, 160)
+    ui.setTool('select')
+    edit({ ...blank('text', x, clamp(y - size * 0.65, 0, BOARD.h)), size })
+  } else if (tool === 'emoji') {
+    const w = scaled(52, 20, MAX_OPAQUE)
+    add({ ...blank('emoji', x - w / 2, y - w / 2), w, h: w, size: 1, text: state.emoji })
+  } else if (tool === 'pen') {
+    gesture = { do: 'pen' }
+    state.drawing = { ...blank('pen', 0, 0), points: [x, y] }
+    sendCursor(x, y, true)
+  } else {
+    gesture = { do: 'shape', x, y }
+  }
+})
+
+canvas.addEventListener('pointermove', (e) => {
+  const from = pointers.get(e.pointerId)
+  const { x, y } = toWorld(e.clientX, e.clientY)
+  if (from && pointers.size === 2) {
+    const other = [...pointers].find(([id]) => id !== e.pointerId)![1]
+    const spread = (p: { x: number; y: number }) => Math.max(1, Math.hypot(p.x - other.x, p.y - other.y))
+    const now = { x: e.clientX, y: e.clientY }
+    pan((now.x - from.x) / 2, (now.y - from.y) / 2)
+    zoomTo((state.camera.z * spread(now)) / spread(from), (now.x + other.x) / 2, (now.y + other.y) / 2)
+    pointers.set(e.pointerId, now)
+    return
+  }
+  if (from) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY })
+  sendCursor(x, y)
+
+  if (!gesture) {
+    if (state.tool === 'select' && !spaceDown) {
+      const sel = selectedItem()
+      canvas.style.cursor = sel && onHandle(sel, x, y) ? 'nwse-resize' : itemAt(x, y) ? 'pointer' : ''
+    }
+  } else if (gesture.do === 'pan') {
+    canvas.style.cursor = 'grabbing'
+    pan(e.clientX - last.x, e.clientY - last.y)
+  } else if (gesture.do === 'pen') {
+    // Browsers batch fast movement; the in-between points keep curves smooth.
+    const events = e.getCoalescedEvents?.() ?? []
+    for (const p of events.length ? events : [e]) {
+      const w = toWorld(p.clientX, p.clientY)
+      addPoint(clamp(w.x, 0, BOARD.w), clamp(w.y, 0, BOARD.h))
+    }
+    redraw()
+  } else if (gesture.do === 'shape') {
+    const x2 = clamp(x, Math.max(0, gesture.x - MAX_SIZE), Math.min(BOARD.w, gesture.x + MAX_SIZE))
+    const y2 = clamp(y, Math.max(0, gesture.y - MAX_SIZE), Math.min(BOARD.h, gesture.y + MAX_SIZE))
+    const d = blank(state.tool as Draft['kind'], Math.min(gesture.x, x2), Math.min(gesture.y, y2))
+    d.w = Math.abs(x2 - gesture.x)
+    d.h = Math.abs(y2 - gesture.y)
+    if (e.shiftKey && d.kind !== 'arrow') d.w = d.h = Math.min(d.w, d.h)
+    if (d.kind === 'arrow') d.points = [gesture.x - d.x, gesture.y - d.y, x2 - d.x, y2 - d.y]
+    state.drawing = d
+    redraw()
+  } else dragItem(gesture, x, y)
+  last = { x: e.clientX, y: e.clientY }
+})
+
+function addPoint(x: number, y: number) {
+  const p = state.drawing!.points
+  if (Math.hypot(x - p[p.length - 2], y - p[p.length - 1]) * state.camera.z < 1.5) return
+  p.push(x, y)
+  const xs = p.filter((_, i) => i % 2 === 0)
+  const ys = p.filter((_, i) => i % 2)
+  const tooBig = Math.max(...xs) - Math.min(...xs) > MAX_SIZE - 100 || Math.max(...ys) - Math.min(...ys) > MAX_SIZE - 100
+  if (p.length >= MAX_POINTS * 2 || tooBig) {
+    finishStroke()
+    state.drawing = { ...blank('pen', 0, 0), points: [x, y] } // carry on as a new line from here
+  }
+}
+
+function finishStroke() {
+  const d = state.drawing
+  state.drawing = null
+  if (!d) return
+  if (d.points.length === 2) d.points.push(d.points[0] + 0.1, d.points[1]) // a tap is a dot
+  const xs = d.points.filter((_, i) => i % 2 === 0)
+  const ys = d.points.filter((_, i) => i % 2)
+  d.x = Math.min(...xs)
+  d.y = Math.min(...ys)
+  d.w = Math.max(...xs) - d.x
+  d.h = Math.max(...ys) - d.y
+  add({ ...d, points: d.points.map((v, i) => Math.round((v - (i % 2 ? d.y : d.x)) * 10) / 10) })
+}
+
+function dragItem(g: Extract<Gesture, { before: Item }>, x: number, y: number) {
+  const { item, before } = g
+  const [dx, dy] = [x - g.x, y - g.y]
+  if (!g.moved && Math.hypot(dx, dy) * state.camera.z < 4) return
+  g.moved = true
+  if (g.do === 'move') {
+    item.x = clamp(before.x + dx, 0, BOARD.w - item.w)
+    item.y = clamp(before.y + dy, 0, BOARD.h - item.h)
+  } else {
+    const square = item.kind === 'sticky' || item.kind === 'emoji'
+    const max = square ? MAX_OPAQUE : MAX_SIZE
+    item.w = clamp(before.w + (square ? Math.max(dx, dy) : dx), 20, Math.min(max, BOARD.w - item.x))
+    item.h = square ? item.w : clamp(before.h + dy, 20, Math.min(max, BOARD.h - item.y))
+    if (square) item.w = item.h = Math.min(item.w, BOARD.h - item.y)
+  }
+  redraw()
+  if (performance.now() - g.sent > 60) sendDrag(g)
+}
+
+function sendDrag(g: Extract<Gesture, { before: Item }>) {
+  g.sent = performance.now()
+  const { x, y, w, h } = g.item
+  const patch: Patch = g.do === 'move' ? { x, y } : { w, h }
+  update(g.item, patch)
+}
+
+function endPointer(e: PointerEvent) {
+  pointers.delete(e.pointerId)
+  const g = gesture
+  gesture = null
+  canvas.style.cursor = ''
+  if (!g) return
+  if (g.do === 'pen') {
+    finishStroke()
+    const { x, y } = toWorld(e.clientX, e.clientY)
+    sendCursor(x, y, true)
+  } else if (g.do === 'shape') {
+    const d = state.drawing
+    state.drawing = null
+    if (d && Math.max(d.w, d.h) * state.camera.z > 6) {
+      add(d)
+      ui.setTool('select')
+    }
+  } else if (g.do !== 'pan' && g.moved) {
+    remember(g.before)
+    sendDrag(g)
+  }
+  redraw()
+}
+canvas.addEventListener('pointerup', endPointer)
+canvas.addEventListener('pointercancel', endPointer)
+
+canvas.addEventListener('dblclick', (e) => {
+  if (state.tool !== 'select') return
+  const { x, y } = toWorld(e.clientX, e.clientY)
+  const hit = itemAt(x, y)
+  if (hit) editItem(hit)
+})
+
+export function editItem(item: Item) {
+  if (item.owner !== state.me?.id || (item.kind !== 'sticky' && item.kind !== 'text')) return
+  select(null)
+  edit(item)
+}
+
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault()
+  const unit = e.deltaMode === 1 ? 20 : 1
+  if (e.ctrlKey || e.metaKey) zoomTo(state.camera.z * Math.exp(-clamp(e.deltaY * unit, -60, 60) * 0.008), e.clientX, e.clientY)
+  else if (e.shiftKey && !e.deltaX) pan(-e.deltaY * unit, 0)
+  else pan(-e.deltaX * unit, -e.deltaY * unit)
+}, { passive: false })
+
+export const SHORTCUTS: Record<string, Tool> = {
+  v: 'select', n: 'sticky', t: 'text', p: 'pen', r: 'rect', o: 'ellipse', a: 'arrow', e: 'emoji',
+}
+
+addEventListener('keydown', (e) => {
+  if ((e.target as HTMLElement).closest?.('input, textarea, dialog')) return
+  const key = e.key.toLowerCase()
+  if (e.ctrlKey || e.metaKey) {
+    if (key === 'z' && !e.shiftKey) undo()
+    else if (key === '=' || key === '+') zoomTo(state.camera.z * 1.25)
+    else if (key === '-') zoomTo(state.camera.z / 1.25)
+    else if (key === '0') zoomTo(1)
+    else return
+    return e.preventDefault()
+  }
+  if (e.altKey) return
+  const sel = selectedItem()
+  if (key === ' ' && (e.target === canvas || e.target === document.body)) {
+    spaceDown = true
+    canvas.style.cursor = 'grab'
+    e.preventDefault()
+  } else if (SHORTCUTS[key]) {
+    e.preventDefault() // or the letter lands in the sign-up form this may open
+    ui.setTool(SHORTCUTS[key])
+  } else if (key === '1' && e.shiftKey || key === '!') showAll()
+  else if (key === 'escape') {
+    select(null)
+    ui.setTool('select')
+  } else if ((key === 'delete' || key === 'backspace') && sel && sel.owner === state.me?.id) remove(sel)
+  else if (key === 'enter' && sel && e.target === canvas) {
+    e.preventDefault()
+    editItem(sel)
+  }
+})
+addEventListener('keyup', (e) => {
+  if (e.key !== ' ') return
+  spaceDown = false
+  canvas.style.cursor = ''
+})
