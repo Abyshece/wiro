@@ -173,3 +173,18 @@ test('the board survives a restart', async () => {
 test('files outside dist are not served', async () => {
   for (const path of ['/..%2fpackage.json', '/%2e%2e%2fdata%2fwiro.db', '/%00']) assert.equal((await fetch(base() + path)).status, 404)
 })
+
+test('behind a proxy, connection limits count each visitor separately', async () => {
+  const proxied = await startServer({ port: 0, dbPath: ':memory:', clientIpHeader: 'x-real-ip' })
+  const origin = `http://localhost:${proxied.port}`
+  const opens = (ip: string) =>
+    new Promise<boolean>((ok) => {
+      const ws = new WebSocket(`${origin.replace('http', 'ws')}/ws`, { headers: { origin, 'x-real-ip': ip } })
+      ws.on('open', () => ok(true))
+      ws.on('error', () => ok(false))
+    })
+  const first = await Promise.all(Array.from({ length: 31 }, () => opens('203.0.113.1')))
+  assert.equal(first.filter(Boolean).length, 30)
+  assert.equal(await opens('203.0.113.2'), true)
+  await proxied.close()
+})

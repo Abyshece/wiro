@@ -17,8 +17,13 @@ type Options = {
   port: number
   dbPath: string
   dev?: boolean
-  /** Set when behind a reverse proxy, so limits apply to real visitors and cookies are HTTPS-only. */
-  trustProxy?: boolean
+  /**
+   * The header in which the host's HTTPS proxy puts the visitor's address. It must be one that the proxy
+   * overwrites, or visitors could dodge limits by sending it themselves. Also makes cookies HTTPS-only.
+   */
+  clientIpHeader?: string
+  /** Accounts to make moderators. */
+  admins?: string[]
 }
 
 class HttpError extends Error {
@@ -29,8 +34,9 @@ class HttpError extends Error {
   }
 }
 
-export async function startServer({ port, dbPath, dev, trustProxy }: Options) {
+export async function startServer({ port, dbPath, dev, clientIpHeader, admins = [] }: Options) {
   const db = openDb(dbPath)
+  for (const name of admins) if (!db.makeAdmin(name)) console.warn(`ADMINS: there is no account called ${name} yet`)
   const board = createBoard(db)
   const maySignUp = limiter(20 / 3600, 20)
   const mayLogIn = limiter(10 / 60, 20)
@@ -48,9 +54,7 @@ export async function startServer({ port, dbPath, dev, trustProxy }: Options) {
     ? await (await import('vite')).createServer({ appType: 'spa', server: { middlewareMode: true, hmr: { server: http } } })
     : null
 
-  // The proxy appends the address it saw, so only the last entry can be trusted.
-  const ipOf = (req: IncomingMessage) =>
-    (trustProxy && String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1)!.trim()) || req.socket.remoteAddress || ''
+  const ipOf = (req: IncomingMessage) => String((clientIpHeader && req.headers[clientIpHeader]) || req.socket.remoteAddress)
   const tokenOf = (req: IncomingMessage) => /(?:^|; )session=([\w-]+)/.exec(req.headers.cookie ?? '')?.[1]
   const userOf = (req: IncomingMessage) => {
     const token = tokenOf(req)
@@ -68,7 +72,7 @@ export async function startServer({ port, dbPath, dev, trustProxy }: Options) {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(body))
   }
   function setCookie(res: ServerResponse, value: string, maxAge: number) {
-    res.setHeader('set-cookie', `session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${trustProxy ? '; Secure' : ''}`)
+    res.setHeader('set-cookie', `session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${clientIpHeader ? '; Secure' : ''}`)
   }
   function logIn(res: ServerResponse, user: User) {
     const token = newToken()

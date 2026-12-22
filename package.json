@@ -9,8 +9,7 @@
     "dev": "node --watch server/main.ts --dev",
     "build": "tsc && vite build",
     "start": "node server/main.ts",
-    "test": "node --test test/*.test.ts",
-    "make-admin": "node server/make-admin.ts"
+    "test": "node --test test/*.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/onest": "^5.3.2",

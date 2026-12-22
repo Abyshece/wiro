@@ -30,19 +30,27 @@ npm start
 | --- | --- | --- |
 | `PORT` | `3000` | |
 | `DB_PATH` | `data/wiro.db` | The whole board and all accounts live in this SQLite file. Keep it on a persistent disk and back it up. |
-| `TRUST_PROXY` | off | Set to `1` behind a host's HTTPS proxy, and only there. Limits then apply per visitor, and cookies are HTTPS-only. |
+| `CLIENT_IP_HEADER` | off | Behind a host's HTTPS proxy, the header it puts the visitor's address in. Must be one the proxy overwrites. Limits then apply per visitor, and cookies are HTTPS-only. |
+| `ADMINS` | none | Names of the accounts that are moderators, separated by commas. |
 
-It runs as **one long-lived process**, so it needs a host that keeps a server and a disk running. Serverless hosting won't work.
+It runs as **one long-lived process**, so it needs a host that keeps a server and a disk. Serverless hosting won't work.
+
+## Put it online with Railway
+
+The `Dockerfile` has everything set up for [Railway](https://railway.com), including on its free plan.
+
+1. **New Project → GitHub repo**, and choose this repo. The first deploy stops with "Attach a volume", which is expected.
+2. Right-click the project canvas, add a **Volume**, attach it to the service and set its mount path to `/data`. The board and all accounts are kept there.
+3. In the service's **Settings → Networking**, choose **Generate Domain**. That's your address.
+4. In the service's **Backups** tab, turn on a daily backup if your plan has it.
+
+Every push to `main` deploys again. The board is unavailable for a few seconds and browsers reconnect by themselves.
 
 ## Moderators
 
-Sign up on the site, then run this where the database is:
+Sign up on the site **first**, so nobody else can take the name. Then set `ADMINS` to your name and restart (on Railway: the service's **Variables** tab).
 
-```sh
-npm run make-admin <name>
-```
-
-Reload, and your account menu has **Reports**. Select anything on the board to delete it or ban whoever made it.
+Your account menu now has **Reports**. Select anything on the board to delete it or ban whoever made it.
 
 ## How it works
 
