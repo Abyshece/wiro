@@ -127,7 +127,7 @@ function drawBackground() {
     for (let gy = Math.max(gap, Math.ceil(view.y / gap) * gap); gy < Math.min(BOARD.h, view.y + view.h); gy += gap)
       ctx.fillRect(gx - r, gy - r, r * 2, r * 2)
 
-  ctx.fillStyle = '#DDDDE1'
+  ctx.fillStyle = '#E5E5E8'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.font = `800 420px ${FONT}`

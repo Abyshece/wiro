@@ -93,8 +93,9 @@ dialog h2 { margin: 0 0 4px; font-size: 24px; font-weight: 700; letter-spacing: 
 .reports li button { padding: 8px 10px; font-weight: 600; }
 
 @media (max-width: 700px) {
-  .name, .share span, .zooming { display: none; }
+  .name, .count span, .share span, .zooming { display: none; }
   .share { padding: 8px; }
+  .faces .avatar:nth-child(n + 3) { display: none; }
   nav { left: 50%; top: auto; bottom: max(12px, env(safe-area-inset-bottom)); translate: -50% 0; flex-direction: column-reverse; }
   .stack { display: flex; }
   .stack .panel + .panel { display: none; }

@@ -118,7 +118,7 @@ function shareSpot() {
 
 export function showPeople() {
   const { people, online } = state
-  count.textContent = `${online.toLocaleString()} here now`
+  count.replaceChildren(online.toLocaleString(), h('span', {}, ' here now'))
   faces.hidden = !people.length
   faces.replaceChildren(...people.slice(0, 4).map((p) => avatar(p.name, p.color)))
   const guests = online - people.length
