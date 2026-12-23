@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto'
-import { CORNER, PLAZA, overlaps, type Box, type Corner, type CornerPerson } from '../shared/protocol.ts'
+import { CORNER, contains, overlaps, type Box, type Corner, type CornerPerson } from '../shared/protocol.ts'
 import type { Db } from './db.ts'
 import { HttpError } from './errors.ts'
-import { cleanBox, cleanText } from './validate.ts'
+import { cleanText } from './validate.ts'
 
 export type StoredCorner = Omit<Corner, 'can' | 'color'> & { key: string; people: Map<number, CornerPerson> }
 
@@ -38,15 +38,14 @@ export function createCorners(db: Db, board: string) {
     /** The first corner in the way of something this person wants to put here. */
     refusing: (box: Box, user: number) => [...all.values()].find((c) => overlaps(c, box) && !mayDraw(c, user)),
 
-    claim(user: { id: number; name: string }, input: Record<string, unknown>, isTaken: (box: Box) => boolean, height: number) {
+    /** Whether something lies in a corner, so it takes up none of the open space. */
+    around: (box: Box) => [...all.values()].some((c) => contains(c, box) && box.w <= c.w && box.h <= c.h),
+
+    claim(user: { id: number; name: string }, input: Record<string, unknown>, freeSpot: () => Box | undefined) {
       const name = cleanName(input.name)
-      const box = cleanBox(input as Partial<Box>, height)
-      if (!box || box.w < CORNER.minW || box.h < CORNER.minH || box.w > CORNER.maxW || box.h > CORNER.maxH)
-        throw new HttpError(400, 'That spot doesn’t fit on the board. Try another.')
       if (ownedBy(user.id)) throw new HttpError(409, 'You already have a corner on this board.')
-      if (overlaps(box, PLAZA)) throw new HttpError(409, 'The middle of the board belongs to everyone. Pick a spot further out.')
-      if ([...all.values()].some((c) => overlaps(c, box))) throw new HttpError(409, 'That overlaps someone’s corner. Pick another spot.')
-      if (isTaken(box)) throw new HttpError(409, 'Someone has already drawn there. Pick an empty spot.')
+      const box = freeSpot()
+      if (!box) throw new HttpError(409, 'There’s no room for more corners on this board. Try another one.')
       const corner = { ...box, name, open: input.open !== false, owner: user.id, by: user.name, key: newKey() }
       const stored: StoredCorner = { ...corner, id: db.addCorner(corner, board), people: new Map() }
       all.set(stored.id, stored)
@@ -85,6 +84,10 @@ export function createCorners(db: Db, board: string) {
       c.key = newKey()
       db.updateCorner(c)
       return c
+    },
+    /** For when someone's account is gone. */
+    forgetPerson(person: number) {
+      for (const c of all.values()) c.people.delete(person)
     },
     drop(id: number) {
       all.delete(id)

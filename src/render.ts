@@ -1,4 +1,4 @@
-import { PLAZA, BOARD, type Box, type Corner, type Draft, type Item } from '../shared/protocol.ts'
+import { BOARD, PLAZA, type Box, type Corner, type Draft, type Item } from '../shared/protocol.ts'
 import { drawCard, layoutCard } from './cards.ts'
 import { trace } from './path.ts'
 import { drawPlaza } from './plaza.ts'
@@ -152,16 +152,10 @@ function drawCorners() {
     ctx.fillRect(c.x, c.y, c.w, c.h)
     outline(c, c.color, false)
   }
-  if (state.tool === 'corner') {
-    ctx.fillStyle = 'rgba(63, 91, 246, 0.1)'
-    ctx.fillRect(PLAZA.x, PLAZA.y, PLAZA.w, PLAZA.h)
-    outline(PLAZA, '#8F9DF0', true)
-  }
   if (state.claim) {
-    const clearing = state.tool === 'clear'
-    ctx.fillStyle = clearing ? '#FCE3E3' : '#fff'
+    ctx.fillStyle = '#FCE3E3'
     ctx.fillRect(state.claim.x, state.claim.y, state.claim.w, state.claim.h)
-    outline(state.claim, clearing ? '#C62A2F' : ACCENT, true)
+    outline(state.claim, '#C62A2F', true)
   }
 }
 

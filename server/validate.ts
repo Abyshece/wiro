@@ -40,7 +40,7 @@ export function cleanDraft(d: Partial<Draft> | undefined, height: number): Draft
   const text = cleanText(d?.text)
   if (d && text !== null && (d.kind === 'question' || d.kind === 'poll')) return cleanCard(d, text, height)
   const box = cleanBox(d, height)
-  if (!d || !box || text === null || !d.kind || !KINDS.includes(d.kind) || !num(d.size, 1, 200)) return null
+  if (!d || !box || text === null || !d.kind || !KINDS.includes(d.kind) || !num(d.size, 0.5, 200)) return null
   if ((d.kind === 'sticky' || d.kind === 'emoji') && Math.max(box.w, box.h) > MAX_OPAQUE) return null
   const colors = d.kind === 'sticky' ? STICKY_COLORS : INK_COLORS
   if (!colors.includes(d.color!)) return null

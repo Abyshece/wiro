@@ -1,7 +1,7 @@
 import { BOARDS, CITY_CARD, boardOf, type BoardInfo } from '../shared/boards.ts'
 import type { Box, Me } from '../shared/protocol.ts'
 import { authDialog, openAuth } from './auth.ts'
-import { flyTo } from './camera.ts'
+import { closeUp, flyTo } from './camera.ts'
 import { attempt, colored, h, logo, pageLinks, toast } from './dom.ts'
 import { api } from './net.ts'
 import { state } from './state.ts'
@@ -19,10 +19,10 @@ export function placeInUrl() {
 }
 
 /** Goes to something that may be on another board. */
-export function visit(board: string, b: Box) {
+export function visit(board: string, b: Box, zoom = closeUp(b)) {
   const [x, y] = [b.x + b.w / 2, b.y + b.h / 2]
-  if (board === state.board) flyTo(x, y)
-  else location.hash = `${board}/${Math.round(x)},${Math.round(y)},60`
+  if (board === state.board) flyTo(x, y, Math.max(zoom, state.camera.z))
+  else location.hash = `${board}/${Math.round(x)},${Math.round(y)},${Math.round(Math.max(0.6, zoom) * 100)}`
 }
 
 const known = new Map<string, BoardInfo>()

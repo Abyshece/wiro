@@ -1,4 +1,4 @@
-import { BOARD, CORNER, MAX_OPAQUE, MAX_POINTS, MAX_SIZE, overlaps, type Box, type Draft, type Item, type Patch } from '../shared/protocol.ts'
+import { BOARD, MAX_OPAQUE, MAX_POINTS, MAX_SIZE, overlaps, type Box, type Draft, type Item, type Patch } from '../shared/protocol.ts'
 import { add, remember, remove, undo, update, vote } from './actions.ts'
 import { pan, showAll, zoomTo } from './camera.ts'
 import { edit } from './editor.ts'
@@ -13,7 +13,7 @@ type Gesture =
   | { do: 'pan'; x: number; y: number; tap?: () => void }
   | { do: 'pen' }
   | { do: 'shape'; x: number; y: number }
-  | { do: 'claim'; x: number; y: number }
+  | { do: 'clear'; x: number; y: number }
   | { do: 'move' | 'resize'; item: Item; before: Item; x: number; y: number; moved: boolean; sent: number; tap?: () => void }
 
 let gesture: Gesture | null = null
@@ -22,7 +22,7 @@ let lastCursor = 0
 let last = { x: 0, y: 0 }
 const pointers = new Map<number, { x: number; y: number }>()
 
-let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void; openCorner: (id: number) => void; nameCorner: (box: Box) => void; cleanUp: (box: Box) => void; openAsk: (kind: 'question' | 'poll', x: number, y: number) => void; openReplies: (item: Item) => void; toast: (text: string) => void }
+let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void; openCorner: (id: number) => void; cleanUp: (box: Box) => void; openAsk: (kind: 'question' | 'poll', x: number, y: number) => void; openReplies: (item: Item) => void; toast: (text: string) => void }
 export const onInput = (h: typeof ui) => void (ui = h)
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
@@ -36,16 +36,8 @@ export function select(id: number | null) {
 }
 
 const blank = (kind: Draft['kind'], x: number, y: number): Draft => ({
-  kind, x, y, w: 0, h: 0, text: '', points: [], size: scaled(state.penSize, 1, 80), color: state.inkColor,
+  kind, x, y, w: 0, h: 0, text: '', points: [], size: scaled(state.penSize, 0.5, 80), color: state.inkColor,
 })
-
-/** The space a drag (or just a click) marks out for a new corner. */
-function claimBox(x1: number, y1: number, x2: number, y2: number): Box {
-  if (Math.hypot(x2 - x1, y2 - y1) * state.camera.z < 6) [x1, y1, x2, y2] = [x1 - 400, y1 - 300, x1 + 400, y1 + 300]
-  const w = clamp(Math.abs(x2 - x1), CORNER.minW, CORNER.maxW)
-  const h = clamp(Math.abs(y2 - y1), CORNER.minH, CORNER.maxH)
-  return { x: clamp(x2 < x1 ? x1 - w : x1, 0, BOARD.w - w), y: clamp(y2 < y1 ? y1 - h : y1, 0, BOARD.h - h), w, h }
-}
 
 /** Exactly what was dragged over. */
 const dragged = (x1: number, y1: number, x2: number, y2: number): Box => ({ x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) })
@@ -91,7 +83,7 @@ canvas.addEventListener('pointerdown', (e) => {
 
   const { tool } = state
   const cell = cellAt(x, y)
-  if (cell && tool !== 'corner' && tool !== 'clear') {
+  if (cell && tool !== 'clear') {
     select(null)
     gesture = { do: 'pan', x: e.clientX, y: e.clientY, tap: () => (state.me ? void send({ t: 'play', ...cell }) : ui.askToSignUp()) }
     return
@@ -119,11 +111,7 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (!state.me) return ui.askToSignUp()
   if (x < 0 || y < 0 || x > BOARD.w || y > BOARD.h) return
-  if (tool === 'corner' || tool === 'clear') {
-    gesture = { do: 'claim', x, y }
-    state.claim = (tool === 'corner' ? claimBox : dragged)(x, y, x, y)
-    return redraw()
-  }
+  if (tool === 'clear') return void (gesture = { do: 'clear', x, y })
   // Say so before someone spends time on a note that would be refused.
   const closed = [...state.corners.values()].find((c) => !c.can && overlaps(c, { x, y, w: 0, h: 0 }))
   if (closed) return ui.toast(`${closed.by} chooses who can draw in “${closed.name}”.`)
@@ -134,17 +122,17 @@ canvas.addEventListener('pointerdown', (e) => {
     ui.openAsk(tool, x, y)
   } else if (tool === 'sticky') {
     e.preventDefault()
-    const w = scaled(180, 60, MAX_OPAQUE)
+    const w = scaled(180, 40, MAX_OPAQUE)
     ui.setTool('select')
     const place = (v: number, max: number) => clamp(v - w / 2, 0, max - w)
     edit({ ...blank('sticky', place(x, BOARD.w), place(y, BOARD.h)), w, h: w, size: 1, color: state.stickyColor })
   } else if (tool === 'text') {
     e.preventDefault()
-    const size = scaled(24, 8, 160)
+    const size = scaled(24, 5, 160)
     ui.setTool('select')
     edit({ ...blank('text', x, clamp(y - size * 0.65, 0, BOARD.h)), size })
   } else if (tool === 'emoji') {
-    const w = scaled(52, 20, MAX_OPAQUE)
+    const w = scaled(52, 10, MAX_OPAQUE)
     add({ ...blank('emoji', x - w / 2, y - w / 2), w, h: w, size: 1, text: state.emoji })
   } else if (tool === 'pen') {
     gesture = { do: 'pen' }
@@ -188,8 +176,8 @@ canvas.addEventListener('pointermove', (e) => {
       addPoint(clamp(w.x, 0, BOARD.w), clamp(w.y, 0, BOARD.h))
     }
     redraw()
-  } else if (gesture.do === 'claim') {
-    state.claim = (state.tool === 'corner' ? claimBox : dragged)(gesture.x, gesture.y, x, y)
+  } else if (gesture.do === 'clear') {
+    state.claim = dragged(gesture.x, gesture.y, x, y)
     redraw()
   } else if (gesture.do === 'shape') {
     const x2 = clamp(x, Math.max(0, gesture.x - MAX_SIZE), Math.min(BOARD.w, gesture.x + MAX_SIZE))
@@ -276,9 +264,8 @@ function endPointer(e: PointerEvent) {
       add(d)
       ui.setTool('select')
     }
-  } else if (g.do === 'claim') {
-    if (state.claim && state.tool === 'corner') ui.nameCorner(state.claim)
-    else if (state.claim?.w && state.claim.h) ui.cleanUp(state.claim)
+  } else if (g.do === 'clear') {
+    if (state.claim?.w && state.claim.h) ui.cleanUp(state.claim)
   } else if (g.moved) {
     remember(g.before)
     sendDrag(g)

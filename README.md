@@ -10,7 +10,9 @@ Open whiteboards for the whole world. Choose one and watch it live. Sign up and 
 - Squiggles to finish, and noughts and crosses with whoever is around
 - Likes and replies, and a list of what happened to your drawings
 - You can only change or delete what you made yourself
-- **Corners:** claim a spot of your own on each board, and choose whether everyone can draw there or only people you invite. You can delete anything in it and block people from it
+- **Corners:** get a space of your own on each board, and choose whether everyone can draw there or only people you invite. You can delete anything in it and block people from it
+- **Room for everyone:** all corners are the same size (400 × 300, which fills the screen at 400%), and wiro picks the nearest free one. The middle third of a board can’t be claimed, each person can cover only so much open space, and boards grow downwards as they fill up. One board has room for about 4,000 corners
+- Forgot your password? The recovery code you get at sign-up sets a new one, so no email address is needed. You can delete your account, with everything you made, from the account menu
 - Reports, bans that wipe everything the account made, and rate limits. Three reports from accounts older than a day hide something until a moderator decides. New accounts can add less on their first day, and the same message can only be posted three times
 - Works with mouse, trackpad and touch
 
@@ -55,6 +57,8 @@ Every push to `main` deploys again. The board is unavailable for a few seconds a
 ## Moderators
 
 Sign up on the site **first**, so nobody else can take the name. Then set `ADMINS` to your name and restart (on Railway: the service's **Variables** tab).
+
+`ADMINS` is the whole list: take a name out and restart, and it’s no longer a moderator. A moderator’s account can’t be deleted until then.
 
 Your account menu now has **Reports**. Select anything on the board to delete it or ban whoever made it.
 

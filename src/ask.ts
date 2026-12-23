@@ -40,8 +40,8 @@ export function openAsk(kind: 'question' | 'poll', x: number, y: number) {
     if (!text.value.trim()) return void (error.textContent = 'Write a question first.')
     if (list && list.length < 2) return void (error.textContent = 'Give people at least two options.')
     if (list && new Set(list.map((o) => o.toLowerCase())).size < list.length) return void (error.textContent = 'Two options are the same.')
-    // About the same size on screen however far you're zoomed out, like everything else.
-    const w = Math.min(MAX_OPAQUE, Math.max(200, 320 / state.camera.z))
+    // About the same size on screen however far you're zoomed, like everything else.
+    const w = Math.min(MAX_OPAQUE, Math.max(80, 320 / state.camera.z))
     const height = cardHeight(w, list)
     add({ kind, x: x - w / 2, y: y - height / 2, w, h: height, color: state.cardColor, text: text.value.trim(), size: 1, points: [], options: list })
     askDialog.close()

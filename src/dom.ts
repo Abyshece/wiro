@@ -61,6 +61,19 @@ export const logo = () => h('span', { class: 'logo' }, icon('select'), 'wiro')
 const PAGES = [['use-cases', 'Use cases'], ['rules', 'Community rules'], ['privacy', 'Privacy policy'], ['terms', 'Terms and conditions']]
 export const pageLinks = () => h('nav', { class: 'pages', 'aria-label': 'About wiro' }, ...PAGES.map(([page, name]) => h('a', { href: `/${page}` }, name)))
 
+// A click on the grey behind a dialog closes it. Both ends of the click must be there, so that
+// selecting text and letting go outside doesn't.
+const behind = (e: MouseEvent) => {
+  if (!(e.target instanceof HTMLDialogElement)) return null
+  const { left, right, top, bottom } = e.target.getBoundingClientRect()
+  return e.clientX < left || e.clientX > right || e.clientY < top || e.clientY > bottom ? e.target : null
+}
+let pressed: HTMLDialogElement | null = null
+addEventListener('pointerdown', (e) => void (pressed = behind(e)))
+addEventListener('click', (e) => {
+  if (pressed && behind(e) === pressed) pressed.close()
+})
+
 // Notices
 export const toasts = h('div', { class: 'toasts', role: 'status', popover: 'manual' })
 export function toast(text: string) {

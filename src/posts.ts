@@ -2,7 +2,7 @@ import { boardOf } from '../shared/boards.ts'
 import type { Post } from '../shared/protocol.ts'
 import { count, infoOf, joinButton, loadBoards } from './boards.ts'
 import { onCityBoard, openCities } from './cities.ts'
-import { flyTo } from './camera.ts'
+import { closeUp, flyTo } from './camera.ts'
 import { ago, h, icon, iconButton, pageLinks, toast } from './dom.ts'
 import { api } from './net.ts'
 import { state } from './state.ts'
@@ -49,7 +49,7 @@ export const factsOf = (p: Omit<Post, 'kind'> & { kind: string }) => {
 const row = (p: Post) => {
   const look = () => {
     if (isNarrow()) showPanel(false)
-    flyTo(p.x + p.w / 2, p.y + p.h / 2, Math.min(1, 420 / p.w))
+    flyTo(p.x + p.w / 2, p.y + p.h / 2, Math.max(closeUp(p), Math.min(1, 420 / p.w)))
   }
   return h('li', {}, h('button', { click: look },
     h('small', {}, `${p.by} · ${ago(p.at)}`),

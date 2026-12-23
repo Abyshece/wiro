@@ -23,6 +23,14 @@ export function createBoards(db: Db, now: () => number = Date.now) {
   }
   for (const id of [...BOARDS.map((b) => b.id), ...db.boardIds()]) if (boardOf(id)) get(id)
 
+  /** Removes everything someone made, on every board, and disconnects them. */
+  function erase(userId: number) {
+    const touched = [...db.likedBy(userId), ...db.votedBy(userId).map(([id]) => id), ...db.repliedBy(userId)]
+    for (const b of boards.values()) b.removePerson(userId)
+    db.wipe(userId)
+    for (const b of boards.values()) b.refresh(touched)
+  }
+
   return {
     get,
     list(user: User | undefined) {
@@ -47,14 +55,16 @@ export function createBoards(db: Db, now: () => number = Date.now) {
         .slice(0, RESULTS)
     },
     reports: () => [...boards.values()].flatMap((b) => b.reports()),
-    /** Bans the user, removes everything they made and disconnects them. */
     ban(userId: number) {
       if (!db.ban(userId)) return false
-      const touched = [...db.likedBy(userId), ...db.votedBy(userId).map(([id]) => id)]
-      for (const b of boards.values()) b.removePerson(userId)
-      db.wipe(userId)
-      for (const b of boards.values()) b.refresh(touched)
+      erase(userId)
       return true
+    },
+    /** Deletes an account and every trace of it. */
+    deleteAccount(userId: number) {
+      erase(userId)
+      for (const b of boards.values()) b.forgetPerson(userId)
+      db.dropUser(userId)
     },
     close: () => boards.forEach((b) => b.close()),
   }

@@ -4,7 +4,7 @@ import { extname, join, normalize } from 'node:path'
 import { WebSocketServer } from 'ws'
 import { boardOf } from '../shared/boards.ts'
 import { createApi } from './api.ts'
-import { checkPassword, hashPassword, hashToken, limiter, newToken } from './auth.ts'
+import { checkPassword, hashPassword, hashRecoveryCode, hashToken, limiter, newRecoveryCode, newToken } from './auth.ts'
 import { createBoards } from './boards.ts'
 import { openDb, type User } from './db.ts'
 import { HttpError } from './errors.ts'
@@ -25,15 +25,15 @@ type Options = {
    * overwrites, or visitors could dodge limits by sending it themselves. Also makes cookies HTTPS-only.
    */
   clientIpHeader?: string
-  /** Accounts to make moderators. */
+  /** The accounts that are moderators. Without this, whoever was one stays one. */
   admins?: string[]
   /** The clock, so tests can move to tomorrow. */
   now?: () => number
 }
 
-export async function startServer({ port, dbPath, dev, clientIpHeader, admins = [], now }: Options) {
+export async function startServer({ port, dbPath, dev, clientIpHeader, admins, now }: Options) {
   const db = openDb(dbPath)
-  for (const name of admins) if (!db.makeAdmin(name)) console.warn(`ADMINS: there is no account called ${name} yet`)
+  for (const name of admins ? db.setAdmins(admins) : []) console.warn(`ADMINS: there is no account called ${name} yet`)
   const boards = createBoards(db, now)
   const actions = createApi(boards)
   const maySignUp = limiter(20 / 3600, 20)
@@ -73,12 +73,18 @@ export async function startServer({ port, dbPath, dev, clientIpHeader, admins = 
   function setCookie(res: ServerResponse, value: string, maxAge: number) {
     res.setHeader('set-cookie', `session=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${clientIpHeader ? '; Secure' : ''}`)
   }
-  function logIn(res: ServerResponse, user: User) {
+  function logIn(res: ServerResponse, user: User, code?: string) {
     const token = newToken()
     db.addSession(hashToken(token), user.id, Date.now() + SESSION_DAYS * 86_400_000)
     setCookie(res, token, SESSION_DAYS * 86_400)
-    json(res, 200, { ok: true })
+    json(res, 200, { ok: true, code })
   }
+
+  function checkNewPassword(password: unknown): asserts password is string {
+    if (typeof password !== 'string' || password.length < 8 || password.length > 200)
+      throw new HttpError(400, 'Use at least 8 characters for your password.')
+  }
+  const matches = (user: User, password: unknown) => checkPassword(String(password).slice(0, 200), user.pass)
 
   async function readBody(req: IncomingMessage) {
     let raw = ''
@@ -108,22 +114,54 @@ export async function startServer({ port, dbPath, dev, clientIpHeader, admins = 
       const { name, password } = await readBody(req)
       if (typeof name !== 'string' || !/^[\p{L}\p{M}\p{N}_-]{2,20}$/u.test(name))
         throw new HttpError(400, 'Use 2–20 letters, numbers, dashes or underscores for your name.')
-      if (typeof password !== 'string' || password.length < 8 || password.length > 200)
-        throw new HttpError(400, 'Use at least 8 characters for your password.')
+      checkNewPassword(password)
       if (db.userByName(name)) throw new HttpError(409, 'That name is taken. Try another.')
       if (!maySignUp(ipOf(req))) throw new HttpError(429, 'Too many new accounts from your network. Try again later.')
-      const user = db.addUser(name, await hashPassword(password))
+      const code = newRecoveryCode()
+      const user = db.addUser(name, await hashPassword(password), hashRecoveryCode(code))
       if (!user) throw new HttpError(409, 'That name is taken. Try another.')
-      return logIn(res, user)
+      return logIn(res, user, code)
     }
     if (call === 'POST login') {
       const { name, password } = await readBody(req)
       if (!mayLogIn(ipOf(req))) throw new HttpError(429, 'Too many tries. Wait a minute.')
       const user = db.userByName(String(name))
-      if (!user || !(await checkPassword(String(password).slice(0, 200), user.pass)))
+      if (!user || !(await matches(user, password)))
         throw new HttpError(401, 'That name and password don’t match.')
       if (user.banned) throw new HttpError(403, 'This account has been banned.')
       return logIn(res, user)
+    }
+    if (call === 'POST reset') {
+      const { name, code, password } = await readBody(req)
+      if (!mayLogIn(ipOf(req))) throw new HttpError(429, 'Too many tries. Wait a minute.')
+      const user = db.userByName(String(name))
+      const given = hashRecoveryCode(String(code))
+      if (!user || user.recovery !== given) throw new HttpError(401, 'That name and recovery code don’t match.')
+      if (user.banned) throw new HttpError(403, 'This account has been banned.')
+      checkNewPassword(password)
+      const pass = await hashPassword(password)
+      if (db.userById(user.id)?.recovery !== given) throw new HttpError(401, 'That recovery code has been used.')
+      const next = newRecoveryCode()
+      db.setPassword(user.id, pass, hashRecoveryCode(next))
+      return logIn(res, user, next)
+    }
+    // These two ask for the password again, in case someone else is at the keyboard.
+    if (call === 'POST account/recovery' || call === 'POST account/delete') {
+      const { password } = await readBody(req)
+      const user = userOf(req)
+      if (!user) throw new HttpError(401, 'Log in first.')
+      if (!mayLogIn(ipOf(req))) throw new HttpError(429, 'Too many tries. Wait a minute.')
+      if (!(await matches(user, password))) throw new HttpError(401, 'That isn’t your password.')
+      if (call === 'POST account/recovery') {
+        const code = newRecoveryCode()
+        db.setRecovery(user.id, hashRecoveryCode(code))
+        return json(res, 200, { code })
+      }
+      // Otherwise whoever took the name next would become a moderator.
+      if (user.admin) throw new HttpError(403, 'This account is a moderator. Take its name out of ADMINS and restart wiro first.')
+      boards.deleteAccount(user.id)
+      setCookie(res, '', 0)
+      return json(res, 200, { ok: true })
     }
     if (call === 'POST logout') {
       const token = tokenOf(req)

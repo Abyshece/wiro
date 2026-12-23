@@ -15,9 +15,9 @@ import { boardsDialog, openBoards, placeInUrl } from './boards.ts'
 import { postsChanged, showPosts } from './posts.ts'
 import { showToday } from './today.ts'
 import { openReplies, repliesChanged } from './replies.ts'
-import { acceptInvite, cleanUp, nameCorner, openCorner, placeUi, selectionChanged, setTool, showAccount, showBoard, showPeople, showStatus, showUnread } from './ui.ts'
+import { acceptInvite, cleanUp, openCorner, placeUi, selectionChanged, setTool, showAccount, showBoard, showPeople, showStatus, showUnread } from './ui.ts'
 
-onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, nameCorner, cleanUp, openAsk, openReplies, toast })
+onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, cleanUp, openAsk, openReplies, toast })
 onNotice(toast)
 onRender(() => {
   placeUi()

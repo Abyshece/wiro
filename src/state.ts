@@ -33,7 +33,7 @@ export const state = {
   /** Which option this person voted for, by poll. */
   voted: new Map<number, number>(),
   unread: 0,
-  /** The space being marked out for a new corner, or to clean up. */
+  /** The area being marked out to clean up. */
   claim: null as Box | null,
   tiles: new Set<number>(),
   /** How much of the right side of the screen is behind the list of posts, in pixels. */

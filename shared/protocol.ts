@@ -46,8 +46,16 @@ export type Person = { cid: number; name: string; color: string; x: number; y: n
 /** A named area that belongs to someone. `can` says whether the person receiving this may draw in it. */
 export type Corner = Box & { id: number; owner: number; by: string; color: string; name: string; open: boolean; can: boolean }
 export type CornerPerson = { id: number; name: string; blocked: boolean }
-export const CORNER = { minW: 400, minH: 300, maxW: 1200, maxH: 900, maxName: 40 }
-/** The middle of the board, where newcomers arrive. Nobody can claim it. */
+/** Everyone's corner is this big, which fills the screen at 400%. */
+export const CORNER = { w: 400, h: 300, maxName: 40 }
+/** Corners stand in rows on both sides of the board. The third in the middle stays open to everyone. */
+export function plotsOf(height: number): Box[] {
+  const plots: Box[] = []
+  for (let y = 60; y + CORNER.h + 60 <= height; y += CORNER.h + 60)
+    for (const side of [20, 8060]) for (let i = 0; i < 9; i++) plots.push({ x: side + i * (CORNER.w + 40), y, w: CORNER.w, h: CORNER.h })
+  return plots
+}
+/** The middle of the board, where newcomers arrive. */
 export const PLAZA: Box = { x: 4800, y: 3300, w: 2400, h: 1450 }
 
 /** `hidden` things have been reported often enough to be off the board until a moderator decides. */
@@ -113,7 +121,7 @@ export const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w &
 const TILE = 1000
 const COLS = Math.ceil(BOARD.w / TILE)
 /** How far down a board can ever grow. Tiles are numbered for all of it, so growing doesn't move any. */
-export const MAX_HEIGHT = 24_000
+export const MAX_HEIGHT = 80_000
 const ROWS = MAX_HEIGHT / TILE
 
 export function tilesOf(b: Box): number[] {

@@ -1,6 +1,6 @@
 import type { WebSocket } from 'ws'
 import {
-  BOARD, INK_COLORS, MAX_HEIGHT, MAX_REPLY, PLAZA, SQUIGGLES, TABLES, TODAY, contains, overlaps, tilesOf,
+  BOARD, INK_COLORS, MAX_HEIGHT, MAX_REPLY, PLAZA, SQUIGGLES, TABLES, TODAY, contains, overlaps, plotsOf, tilesOf,
   type Box, type ClientMessage, type Corner, type Cursor, type Day, type Draft, type Found, type Item, type Me, type Patch, type Post, type Replay, type Reply, type Report, type ServerMessage,
 } from '../shared/protocol.ts'
 import { boardOf } from '../shared/boards.ts'
@@ -11,6 +11,7 @@ import { limiter } from './auth.ts'
 import { createCorners, type StoredCorner } from './corners.ts'
 import { HttpError } from './errors.ts'
 import { createGames } from './games.ts'
+import { createSpace } from './space.ts'
 import { applyPatch, cleanBox, cleanDraft, cleanText } from './validate.ts'
 
 const MAX_ITEMS_PER_USER = 2000
@@ -24,7 +25,7 @@ const MAX_REPLAY = 3000
 /** Coordinates in one replay, which keeps it to a few megabytes at most. */
 const MAX_REPLAY_POINTS = 400_000
 const GROW_BY = 2000
-/** The board grows once corners cover this much of what can be claimed. */
+/** The board grows once corners and drawings cover this much of it. */
 const CROWDED = 0.35
 const CURSORS_PER_TILE = 60
 const PEOPLE_LISTED = 40
@@ -41,6 +42,8 @@ type Client = {
   tiles: Set<number>
   cursor: { x: number; y: number; ink: string; tile: number } | null
 }
+
+const NO_SHARE = 'You’ve filled your share of the open space on this board. Delete something, or carry on in your own corner.'
 
 export const userColor = (id: number) => INK_COLORS[1 + (id % (INK_COLORS.length - 2))]
 
@@ -79,6 +82,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
   const items = new Map<number, Item>()
   const hidden = new Set<number>()
   const corners = createCorners(db, id)
+  const space = createSpace(corners.around)
   const clients = new Set<Client>()
   const newTile = () => ({ items: new Set<Item>(), viewers: new Set<Client>(), cursors: new Set<Client>(), moved: new Set<Client>() })
   /** Made when first needed, as most boards only ever use a few. */
@@ -103,22 +107,39 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
   function index(item: Item) {
     items.set(item.id, item)
     hub.owned.set(item.owner, ownedBy(item.owner).add(item))
+    space.take(item)
     for (const t of tilesOf(item)) tileAt(t).items.add(item)
   }
-  /** Makes the board taller once corners have taken up much of it. Returns whether it grew. */
+  /** Makes the board taller once much of it is taken. */
   function grow() {
+    const taken = [...corners.all.values()].reduce((sum, c) => sum + c.w * c.h, space.used())
+    while (height < MAX_HEIGHT && taken > CROWDED * BOARD.w * height) height += GROW_BY
+  }
+  /** Runs something that may make the board taller, and lets everyone know if it did. */
+  function growing<T>(f: () => T): T {
     const before = height
-    const claimed = [...corners.all.values()].reduce((sum, c) => sum + c.w * c.h, 0)
-    while (height < MAX_HEIGHT && claimed > CROWDED * (BOARD.w * height - PLAZA.w * PLAZA.h)) height += GROW_BY
-    return height > before
+    const result = f()
+    if (height > before) toAll({ t: 'grow', height })
+    return result
+  }
+  /** The empty plot closest to the middle, making the board taller if there is none. */
+  function freeSpot() {
+    const far = (b: Box) => Math.hypot(b.x + b.w / 2 - PLAZA.x - PLAZA.w / 2, b.y + b.h / 2 - PLAZA.y - PLAZA.h / 2)
+    const taken = (plot: Box) => tilesOf(plot).some((t) => [...tileAt(t).items].some((i) => overlaps(i, plot))) || [...corners.all.values()].some((c) => overlaps(c, plot))
+    const given = new Set([...corners.all.values()].map((c) => `${c.x},${c.y}`)) // rules out nearly all of them at once
+    for (;;) {
+      const plot = plotsOf(height).filter((p) => !given.has(`${p.x},${p.y}`)).sort((a, b) => far(a) - far(b)).find((p) => !taken(p))
+      if (plot || height >= MAX_HEIGHT) return plot
+      height += GROW_BY
+    }
   }
   const written = () => [...items.values()].filter((i) => i.kind !== 'emoji' && i.text.trim().length > 1 && !hidden.has(i.id))
   const sawBoard = (c: Client) => void (c.me && db.seeBoard(id, c.me.id, now()))
   const saved = db.loadItems(id)
   const lowest = [...saved, ...corners.all.values()].reduce((low, b) => Math.max(low, b.y + b.h), height)
   height = Math.ceil(lowest / GROW_BY) * GROW_BY
-  grow()
   saved.forEach(index)
+  grow()
 
   const sendRaw = (c: Client, data: string) => c.ws.readyState === c.ws.OPEN && c.ws.send(data)
   const send = (c: Client, m: ServerMessage) => sendRaw(c, JSON.stringify(m))
@@ -135,7 +156,9 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
     return corner
   }
   function dropCorner(corner: number) {
+    const box = corners.all.get(corner)!
     corners.drop(corner)
+    for (const i of items.values()) if (overlaps(box, i)) space.take(i) // it's in the open now
     toAll({ t: 'cornerGone', id: corner })
   }
 
@@ -178,6 +201,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
     for (const k of ['x', 'y', 'w', 'h', 'text', 'color', 'size'] as const)
       if (item[k] !== next[k]) Object.assign(patch, { [k]: next[k] })
     Object.assign(item, next)
+    space.take(item)
     const after = tilesOf(item)
     for (const t of before) tileAt(t).items.delete(item)
     for (const t of after) tileAt(t).items.add(item)
@@ -198,6 +222,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
       dirty.delete(item.id)
       if (!keep) removed.add(item.id)
       hidden.delete(item.id)
+      space.free(item.id)
       ownedBy(item.owner).delete(item)
       const on = tilesOf(item)
       for (const t of on) tileAt(t).items.delete(item)
@@ -287,6 +312,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
       if (!draft) return refuse('That doesn’t fit on the board. Try it further from the edge, or smaller.')
       const why = refusal(draft, me.id)
       if (why) return refuse(why)
+      if (!space.fits(me.id, draft)) return refuse(NO_SHARE)
       const words = draft.text.trim().toLowerCase()
       if (words.length >= 8 && [...had].filter((i) => i.text.trim().toLowerCase() === words).length >= MAX_COPIES)
         return refuse(`You’ve already put that on the board ${MAX_COPIES} times.`)
@@ -327,7 +353,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
       if (mayTidy(me, item)) remove([item])
     } else if (m.t === 'update' && mine) {
       const next = mayUpdate(me.id) ? applyPatch(item, m.patch, height) : null
-      const why = next && refusal(next, me.id)
+      const why = next && (refusal(next, me.id) ?? (space.fits(me.id, next, item.id) ? undefined : NO_SHARE))
       if (next && !why) return change(item, next, c)
       send(c, { t: 'item', item }) // put the sender's copy back
       if (why) send(c, { t: 'notice', text: why })
@@ -397,7 +423,10 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
     games.tidy()
   }, 2000)
 
-  const saveTimer = setInterval(flush, 1000)
+  const saveTimer = setInterval(() => {
+    if (dirty.size) growing(grow)
+    flush()
+  }, 1000)
 
   const asReply = (r: Omit<Reply, 'canDelete'>, user: User | undefined): Reply => {
     const item = items.get(r.item)
@@ -518,10 +547,8 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
         return { key, people: [...people.values()] }
       },
       claim(user: User, input: Record<string, unknown>) {
-        const isTaken = (box: Box) => tilesOf(box).flatMap((t) => [...tileAt(t).items]).some((i) => i.owner !== user.id && overlaps(i, box))
-        const corner = announce(corners.claim(user, input, isTaken, height))
-        if (grow()) toAll({ t: 'grow', height })
-        return asCorner(corner, asMe(user))
+        const corner = growing(() => corners.claim(user, input, freeSpot))
+        return asCorner(announce(corner), asMe(user))
       },
       update: (user: User, input: Record<string, unknown>) => void announce(corners.update(user.id, input)),
       join: (user: User, id: number, key: unknown) => void announce(corners.join({ id: user.id, name: user.name }, id, key)),
@@ -553,10 +580,11 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
       for (const c of clients)
         if (c.me?.id === userId) {
           c.me = null // messages already on the wire must not count
-          c.ws.close(1008, 'Banned')
+          c.ws.close(1008, 'Account closed')
         }
     },
-    /** Shows the right counts again after likes and votes have gone. */
+    forgetPerson: corners.forgetPerson,
+    /** Shows the right counts again after likes, votes and replies have gone. */
     refresh(ids: number[]) {
       for (const item of ids.flatMap((i) => items.get(i) ?? [])) {
         recount(item)

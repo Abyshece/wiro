@@ -1,7 +1,8 @@
-import { BOARD, CORNER, EMOJI, INK_COLORS, PLAZA, STICKY_COLORS, overlaps, type Box, type Corner, type CornerPerson, type Report } from '../shared/protocol.ts'
+import { BOARD, CORNER, EMOJI, INK_COLORS, STICKY_COLORS, overlaps, type Box, type Corner, type CornerPerson, type Report } from '../shared/protocol.ts'
 import { like, remember, remove, undo, update } from './actions.ts'
+import { accountDialog, openAccount, recoveryDialog } from './account.ts'
 import { authDialog, openAuth } from './auth.ts'
-import { flyTo, showAll, showBox, zoomTo } from './camera.ts'
+import { enterCorner, flyTo, showAll, showBox, zoomTo } from './camera.ts'
 import { attempt, avatar, h, icon, iconButton, logo, swatches, toast, toasts } from './dom.ts'
 import { SHORTCUTS, canDelete, editItem, select } from './input.ts'
 import { api, reconnect, send } from './net.ts'
@@ -42,8 +43,9 @@ export function setTool(tool: Tool) {
   if (tool !== 'select' && !state.me) return openAuth('signup')
   if (tool === 'corner') {
     const mine = myCorner()
-    if (mine) return showBox(mine), void openCorner(mine.id)
-    showFreeSpot()
+    if (!mine) return newCorner()
+    enterCorner(mine)
+    return void openCorner(mine.id)
   }
   if (isShape(tool)) shape = tool
   state.tool = tool
@@ -54,27 +56,11 @@ export function setTool(tool: Tool) {
   showOptions()
 }
 
-/** Goes to the nearest place that looks free for a corner. */
-function showFreeSpot() {
-  const { camera } = state
-  const [x, y] = [camera.x + innerWidth / camera.z / 2, camera.y + innerHeight / camera.z / 2]
-  const taken = [PLAZA, ...state.corners.values()]
-  let best: Box | undefined
-  const far = (b: Box) => Math.hypot(b.x + b.w / 2 - x, b.y + b.h / 2 - y)
-  for (let bx = 100; bx < BOARD.w - 900; bx += 300)
-    for (let by = 100; by < BOARD.h - 700; by += 300) {
-      const box = { x: bx, y: by, w: 800, h: 600 }
-      if ((!best || far(box) < far(best)) && !taken.some((t) => overlaps(t, box))) best = box
-    }
-  if (best) flyTo(best.x + best.w / 2, best.y + best.h / 2, 0.25)
-}
-
 function showOptions() {
   const { tool } = state
   for (const [t, b] of toolButtons) b.setAttribute('aria-pressed', String(t === (isShape(tool) ? 'shapes' : tool)))
   options.hidden = tool === 'select'
   if (tool === 'select') return
-  if (tool === 'corner') return options.replaceChildren(h('p', {}, 'Tap or drag on an empty spot to make it your corner. The blue area is shared by everyone.'))
   if (tool === 'question' || tool === 'poll') return options.replaceChildren(h('p', {}, `Tap where your ${tool} should go.`))
   if (tool === 'clear') return options.replaceChildren(h('p', {}, 'Drag over the area to clean up.'))
   if (tool === 'emoji')
@@ -137,6 +123,7 @@ export function showAccount() {
     h('p', {}, me.name),
     newsBox,
     ...(me.admin ? [h('button', { click: close(openReports) }, 'Reports'), h('button', { click: close(() => setTool('clear')) }, 'Clean up an area')] : []),
+    h('button', { click: close(() => openAccount(me.name)) }, 'Account settings'),
     h('button', { click: close(() => api('logout', {}).then(reconnect, (e) => toast(e.message))) }, 'Log out'),
   )
   account.replaceChildren(h('button', { class: 'me', label: 'Your account', popovertarget: 'account' }, avatar(me.name, me.color), unread))
@@ -166,13 +153,14 @@ function showCornerDialog(...children: Node[]) {
 }
 export const cornerLink = (id: number, key: string) => `${location.origin}/#${state.board}/corner-${id}-${key}`
 
-function cornerForm(title: string, button: string, now: { name: string; open: boolean }, save: (v: { name: string; open: boolean }) => Promise<unknown>) {
+function cornerForm(title: string, button: string, now: { name: string; open: boolean }, save: (v: { name: string; open: boolean }) => Promise<unknown>, hint = '') {
   const name = h('input', { id: 'corner-name', required: '', maxlength: CORNER.maxName, value: now.name, placeholder: 'Tea house', autocomplete: 'off' })
   const choice = (value: string, text: string) => h('label', { class: 'choice' }, h('input', { type: 'radio', name: 'who', value, ...((value === 'open') === now.open ? { checked: '' } : {}) }), text)
   const error = h('p', { class: 'error', role: 'alert' })
   const submit = h('button', { class: 'primary' }, button)
   const form = h('form', {},
     h('h2', { id: 'corner-title' }, title),
+    ...(hint ? [h('p', {}, hint)] : []),
     h('label', {}, 'Name', name),
     h('fieldset', {}, h('legend', {}, 'Who can draw here?'), choice('open', 'Everyone'), choice('invited', 'Only people I invite'), h('small', {}, 'Everyone can look either way.')),
     error,
@@ -192,16 +180,19 @@ function cornerForm(title: string, button: string, now: { name: string; open: bo
   return form
 }
 
-export function nameCorner(box: Box) {
+function newCorner() {
   showCornerDialog(
-    cornerForm('Make this your corner', 'Create corner', { name: '', open: true }, async (v) => {
-      const corner = await api<Corner>('corner/claim', { ...box, ...v })
-      state.corners.set(corner.id, corner) // the board may only hear of it a moment later
+    cornerForm('Get your own corner', 'Take me there', { name: '', open: true }, async (v) => {
+      const corner = await api<Corner>('corner/claim', v)
+      // The board may only hear of these a moment later.
+      state.corners.set(corner.id, corner)
+      BOARD.h = Math.max(BOARD.h, corner.y + corner.h)
+      cornerDialog.close()
       setTool('select')
-      showBox(box)
-      openCorner(corner.id)
-    }),
-    h('button', { class: 'plain', click: () => cornerDialog.close() }, 'Pick another spot'),
+      enterCorner(corner)
+      toast('This is your corner. Click its name to invite people.')
+    }, 'It’s in the nearest free space on this board, with room for about 40 notes.'),
+    h('button', { class: 'plain', click: () => cornerDialog.close() }, 'Cancel'),
   )
 }
 
@@ -237,7 +228,7 @@ function showSomeonesCorner(c: Corner) {
   showCornerDialog(
     h('h2', { id: 'corner-title' }, c.name),
     h('p', {}, `${c.by}’s corner. ${c.open ? 'Everyone can draw here.' : c.can ? 'You’re invited to draw here.' : 'Only people they invite can draw here.'}`),
-    h('button', { class: 'primary', click: () => (cornerDialog.close(), showBox(c)) }, 'Take a look'),
+    h('button', { class: 'primary', click: () => (cornerDialog.close(), showBox(c, 4)) }, 'Take a look'),
     h('footer', {},
       h('button', { class: 'plain', click: () => (state.me ? void attempt(api('corner/report', { id: c.id }), () => (cornerDialog.close(), toast('Reported. A moderator will look at it.'))) : (cornerDialog.close(), openAuth('signup'))) }, 'Report'),
       ...(state.me?.admin ? [h('button', { class: 'danger', click: () => attempt(api('corner/give-up', { id: c.id }), () => cornerDialog.close()) }, 'Remove corner')] : []),
@@ -250,7 +241,7 @@ function showSomeonesCorner(c: Corner) {
 export function acceptInvite(id: number, key: string) {
   const corner = state.corners.get(id)
   if (!corner) return toast('That corner is gone.')
-  showBox(corner)
+  enterCorner(corner)
   if (!state.me) return openAuth('signup', `${corner.by} invited you to “${corner.name}”`)
   history.replaceState(null, '', `#${state.board}`)
   if (corner.owner !== state.me.id) attempt(api('corner/join', { id, key }), () => toast(`You can draw in “${corner.name}” now.`))
@@ -274,7 +265,7 @@ async function openReports() {
     const look = () => {
       reportsDialog.close()
       if ('item' in r && r.day) openReplay(r.day, false, r.board)
-      else if ('w' in it) visit(r.board, it)
+      else if ('w' in it) visit(r.board, it, 'corner' in r ? 2 : undefined)
     }
     const el = h('li', {},
       h('div', {}, h('b', {}, it.by), ` · ${it.what} on ${boardOf(r.board)?.name} · ${r.count} ${r.count === 1 ? 'report' : 'reports'}${'hidden' in r && r.hidden ? ' · hidden for now' : ''}`, h('p', {}, it.text)),
@@ -396,7 +387,7 @@ document.querySelector('#ui')!.append(
     zoomLabel,
     iconButton('plus', 'Zoom in', () => zoomTo(state.camera.z * 1.25)),
   ),
-  context, joinBar, offline, postsPanel, todayMenu, boardsDialog, citiesDialog, searchDialog, askDialog, peopleList, accountMenu, authDialog, reportsDialog, cornerDialog, repliesDialog, replayDialog, toasts,
+  context, joinBar, offline, postsPanel, todayMenu, boardsDialog, citiesDialog, searchDialog, askDialog, peopleList, accountMenu, authDialog, accountDialog, recoveryDialog, reportsDialog, cornerDialog, repliesDialog, replayDialog, toasts,
 )
 onChooseCity(openCities)
 boardsDialog.querySelector('ul')!.before(searchButton('Search all boards, like “Barcelona itinerary”'))

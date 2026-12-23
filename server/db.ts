@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import type { Box, Day, Draft, Item, News, Reply } from '../shared/protocol.ts'
 import type { StoredCorner } from './corners.ts'
 
-export type User = { id: number; name: string; admin: number; banned: number; pass: string; created: number }
+export type User = { id: number; name: string; admin: number; banned: number; pass: string; created: number; recovery: string | null }
 
 const ITEM = `SELECT i.id, i.owner, i.data, i.created AS at, u.name AS by,
   (SELECT COUNT(*) FROM likes WHERE item_id = i.id) AS likes, (SELECT COUNT(*) FROM replies WHERE item_id = i.id) AS replies
@@ -135,10 +135,22 @@ export function openDb(path: string) {
       COMMIT;
       PRAGMA foreign_keys = ON;
     `)
+  if (version < 3)
+    db.exec(`
+      BEGIN;
+      -- A hash of the code that sets a new password. Accounts from before this can ask for one.
+      ALTER TABLE users ADD COLUMN recovery TEXT;
+      PRAGMA user_version = 3;
+      COMMIT;
+    `)
 
   const nameKey = (name: string) => name.normalize('NFKC').toLowerCase()
   const q = {
-    addUser: db.prepare('INSERT INTO users (name, name_key, pass, created) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING *'),
+    addUser: db.prepare('INSERT INTO users (name, name_key, pass, created, recovery) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING *'),
+    setRecovery: db.prepare('UPDATE users SET recovery = ? WHERE id = ?'),
+    setPassword: db.prepare('UPDATE users SET pass = ?, recovery = ? WHERE id = ?'),
+    dropUser: db.prepare('DELETE FROM users WHERE id = ?'),
+    dropPlaces: ['reports WHERE reporter', 'corner_reports WHERE reporter', 'corner_people WHERE user_id', 'corners WHERE owner'].map((from) => db.prepare(`DELETE FROM ${from} = ?`)),
     byName: db.prepare('SELECT * FROM users WHERE name_key = ?'),
     addSession: db.prepare('INSERT INTO sessions VALUES (?, ?, ?)'),
     session: db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires > ? AND u.banned = 0'),
@@ -146,6 +158,7 @@ export function openDb(path: string) {
     dropExpired: db.prepare('DELETE FROM sessions WHERE expires <= ?'),
     dropSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
     ban: db.prepare('UPDATE users SET banned = 1 WHERE id = ? AND admin = 0'),
+    noAdmins: db.prepare('UPDATE users SET admin = 0'),
     makeAdmin: db.prepare('UPDATE users SET admin = 1 WHERE name_key = ?'),
     items: db.prepare(`${ITEM} WHERE i.board = ? AND i.archived IS NULL ORDER BY i.id`),
     archived: db.prepare(`${ITEM} WHERE i.board = ? AND i.archived = ? ORDER BY i.id`),
@@ -172,6 +185,7 @@ export function openDb(path: string) {
     seeBoard: db.prepare('UPDATE members SET seen_at = ? WHERE board = ? AND user_id = ?'),
     like: db.prepare('INSERT INTO likes VALUES (?, ?, ?) ON CONFLICT DO NOTHING'),
     unlike: db.prepare('DELETE FROM likes WHERE item_id = ? AND user_id = ?'),
+    replied: db.prepare('SELECT DISTINCT item_id AS id FROM replies WHERE user_id = ?'),
     liked: db.prepare('SELECT item_id AS id FROM likes WHERE user_id = ?'),
     counts: db.prepare('SELECT (SELECT COUNT(*) FROM likes WHERE item_id = ?1) AS likes, (SELECT COUNT(*) FROM replies WHERE item_id = ?1) AS replies'),
     replies: db.prepare(`${REPLY} WHERE r.item_id = ? ORDER BY r.id LIMIT 200`),
@@ -226,12 +240,28 @@ export function openDb(path: string) {
   }
 
   return {
-    addUser: (name: string, pass: string) => q.addUser.get(name, nameKey(name), pass, Date.now()) as User | undefined,
+    addUser: (name: string, pass: string, recovery: string | null = null) => q.addUser.get(name, nameKey(name), pass, Date.now(), recovery) as User | undefined,
     userByName: (name: string) => q.byName.get(nameKey(name)) as User | undefined,
     addSession: (hash: string, user: number, expires: number) => void q.addSession.run(hash, user, expires),
     sessionUser: (hash: string) => q.session.get(hash, Date.now()) as User | undefined,
     dropSession: (hash: string) => void q.dropSession.run(hash),
-    makeAdmin: (name: string) => q.makeAdmin.run(nameKey(name)).changes === 1,
+    /** Makes these accounts the only moderators. Returns the names that don't exist. */
+    setAdmins(names: string[]) {
+      q.noAdmins.run()
+      return names.filter((name) => q.makeAdmin.run(nameKey(name)).changes !== 1)
+    },
+    setRecovery: (user: number, recovery: string) => void q.setRecovery.run(recovery, user),
+    /** Also logs the account out everywhere, in case someone else had got in. */
+    setPassword(user: number, pass: string, recovery: string) {
+      q.setPassword.run(pass, recovery, user)
+      q.dropSessions.run(user)
+    },
+    /** Forgets an account whose things have been wiped. */
+    dropUser(user: number) {
+      db.exec('BEGIN')
+      for (const drop of [q.dropSessions, ...q.dropPlaces, q.dropUser]) drop.run(user)
+      db.exec('COMMIT')
+    },
     /** Returns false for admins and unknown users. */
     ban(user: number) {
       if (q.ban.run(user).changes !== 1) return false
@@ -287,6 +317,7 @@ export function openDb(path: string) {
     /** Returns false if nothing changed. */
     setLike: (item: number, user: number, on: boolean, at: number) => (on ? q.like.run(item, user, at) : q.unlike.run(item, user)).changes === 1,
     likedBy: (user: number) => (q.liked.all(user) as { id: number }[]).map((r) => r.id),
+    repliedBy: (user: number) => (q.replied.all(user) as { id: number }[]).map((r) => r.id),
     counts: (item: number) => ({ ...(q.counts.get(item) as { likes: number; replies: number }) }),
     replies: (item: number) => q.replies.all(item) as StoredReply[],
     reply: (id: number) => q.reply.get(id) as StoredReply | undefined,

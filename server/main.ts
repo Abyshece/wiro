@@ -8,7 +8,7 @@ const server = await startServer({
   dbPath: process.env.DB_PATH ?? 'data/wiro.db',
   dev: process.argv.includes('--dev'),
   clientIpHeader: process.env.CLIENT_IP_HEADER?.toLowerCase(),
-  admins: process.env.ADMINS?.split(',').map((name) => name.trim()).filter(Boolean),
+  admins: (process.env.ADMINS ?? '').split(',').map((name) => name.trim()).filter(Boolean),
 })
 console.log(`wiro is running at http://localhost:${server.port}`)
 

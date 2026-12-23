@@ -13,6 +13,11 @@ export async function checkPassword(password: string, stored: string) {
   return timingSafeEqual(await derive(password, salt, 32), hash)
 }
 
+/** Twenty characters that are hard to mix up, in groups of five. */
+export const newRecoveryCode = () => [...randomBytes(20)].map((b) => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join('').replace(/.{5}(?=.)/g, '$&-')
+/** The code is long and random, so unlike a password it needs no slow hash. */
+export const hashRecoveryCode = (code: string) => hashToken(code.toUpperCase().replace(/[^A-Z0-9]/g, ''))
+
 export const newToken = () => randomBytes(32).toString('base64url')
 /** Only the hash is stored, so a leaked database does not leak live sessions. */
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')

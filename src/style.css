@@ -113,6 +113,7 @@ dialog.sheet:not([open]) { display: none; }
 .sheet li { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 4px 0; }
 .sheet li button { padding: 8px 10px; font-weight: 600; }
 .sheet footer { display: flex; justify-content: space-between; flex-wrap: wrap; }
+.recovery code { padding: 14px 8px; border-radius: 8px; background: var(--tint); font: 600 17px/1.3 ui-monospace, monospace; text-align: center; user-select: all; }
 .shapes { grid-column: 1 / -1; display: grid; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .options p { grid-column: 1 / -1; width: 200px; margin: 0; padding: 4px; }
 

@@ -1,4 +1,4 @@
-import { BOARD, tilesOf, type Box } from '../shared/protocol.ts'
+import { BOARD, PLAZA, tilesOf, type Box } from '../shared/protocol.ts'
 import { send } from './net.ts'
 import { redraw, toWorld, viewBox } from './render.ts'
 import { dropUnwatched, state } from './state.ts'
@@ -69,11 +69,27 @@ export function flyTo(x: number, y: number, z = Math.max(0.5, state.camera.z)) {
 }
 
 /** How far to zoom so an area fits between the toolbars. */
-const zoomFor = (b: Box) => Math.min(1, (innerWidth - state.covered - (innerWidth < 700 ? 24 : 160)) / b.w, (innerHeight - 250) / b.h)
+const zoomFor = (b: Box, max = 1) => Math.min(max, (innerWidth - state.covered - (innerWidth < 700 ? 24 : 160)) / b.w, (innerHeight - 250) / b.h)
 /** The middle of an area, moved aside for the list of posts. */
 const middle = (b: Box, z = zoomFor(b)) => [b.x + b.w / 2 + state.covered / 2 / z, b.y + b.h / 2, z] as const
-export const showBox = (b: Box) => flyTo(...middle(b))
+/** `max` is how far to zoom in at most, as what's in a corner is small. */
+export const showBox = (b: Box, max = 1) => flyTo(...middle(b, zoomFor(b, max)))
 export const startAt = (b: Box) => lookAt(...middle(b))
-export const showAll = () => flyTo(BOARD.w / 2, BOARD.h / 2, Math.min((innerWidth - 160) / BOARD.w, (innerHeight - 140) / BOARD.h))
+/** The whole board, or its full width around the middle once it's too tall to make anything out. */
+export function showAll() {
+  const across = (innerWidth - 160) / BOARD.w
+  const all = Math.min(across, (innerHeight - 140) / BOARD.h)
+  const z = Math.max(all, Math.min(across, MIN))
+  flyTo(BOARD.w / 2, z > all ? PLAZA.y + PLAZA.h / 2 : BOARD.h / 2, z)
+}
+/** Zooms all the way in on a corner to work there, with its name in view. */
+export function enterCorner(b: Box) {
+  const small = innerWidth < 700
+  const left = Math.max(small ? 14 : 90, (innerWidth - state.covered - b.w * MAX) / 2)
+  const top = Math.max(small ? 180 : 110, (innerHeight - b.h * MAX) / 2)
+  flyTo(b.x + (innerWidth / 2 - left) / MAX, b.y + (innerHeight / 2 - top) / MAX, MAX)
+}
+/** The least zoom at which something this big can be read. */
+export const closeUp = (b: Box) => (b.w < 180 ? Math.min(MAX, 180 / b.w) : 0.5)
 
 addEventListener('resize', moved)
