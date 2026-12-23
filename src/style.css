@@ -191,6 +191,21 @@ dialog.sheet:not([open]) { display: none; }
 .search input { flex: 1; min-width: 0; height: 44px; border: 0; outline: 0; font-size: 18px; }
 .search p { margin: 0; padding: 10px; border-top: 1px solid var(--line); color: var(--soft); }
 .search p:empty { display: none; }
+.cities { width: min(460px, calc(100vw - 24px)); margin-top: auto; height: min(640px, calc(100dvh - 24px)); padding: 20px; }
+.cities header { position: static; align-items: center; }
+.cities header .plain { margin-right: -8px; }
+.cities p { padding: 0 0 12px; border: 0; }
+.cities form { padding: 0 12px; border-radius: 10px; background: #f1f2f5; }
+.cities input { background: none; font-size: 16px; }
+.cities ul { border: 0; margin: 6px -8px 0; }
+.cities li button { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cities li button > span { display: block; color: var(--soft); }
+.cities li b { color: var(--ink); margin-right: 4px; }
+.cities li small { flex: none; font-weight: 600; }
+.cities li[aria-current='true'] button { background: var(--tint); }
+.change-city { margin-top: 8px; color: var(--accent); font-weight: 600; }
+.change-city:hover { text-decoration: underline; }
+.boards span.join-board { border-radius: 6px; pointer-events: none; }
 .auth small a { color: var(--accent); }
 
 .posts { position: fixed; right: 12px; top: 72px; bottom: 72px; width: 300px; flex-direction: column; align-items: stretch; gap: 10px; padding: 14px; }
@@ -212,7 +227,7 @@ dialog.sheet:not([open]) { display: none; }
 .posts li button:hover, .search li button:hover { background: #f1f2f5; }
 .posts li button > span, .search li button > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
 .posts .asked, .search .asked { font-weight: 700; }
-.posts .empty { padding: 10px 8px; color: var(--soft); }
+.posts .empty, .search .empty { padding: 10px 8px; color: var(--soft); }
 .facts { display: flex; gap: 12px; }
 .facts:empty { display: none; }
 .facts span { display: flex; align-items: center; gap: 4px; font-weight: 600; font-variant-numeric: tabular-nums; }

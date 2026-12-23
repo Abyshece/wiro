@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 import { WebSocketServer } from 'ws'
-import { BOARDS } from '../shared/boards.ts'
+import { boardOf } from '../shared/boards.ts'
 import { createApi } from './api.ts'
 import { checkPassword, hashPassword, hashToken, limiter, newToken } from './auth.ts'
 import { createBoards } from './boards.ts'
@@ -96,7 +96,7 @@ export async function startServer({ port, dbPath, dev, clientIpHeader, admins = 
   async function route(req: IncomingMessage, res: ServerResponse) {
     const { pathname: path, searchParams } = new URL(req.url ?? '/', 'http://x')
     if (path.startsWith('/api/')) return api(req, res, `${req.method} ${path.slice(5)}`, searchParams)
-    if (BOARDS.some((b) => path === `/${b.id}`)) return void res.writeHead(302, { location: `/#${path.slice(1)}` }).end() // easy to say out loud
+    if (boardOf(path.slice(1))) return void res.writeHead(302, { location: `/#${path.slice(1)}` }).end() // easy to say out loud
     if (vite) return void vite.middlewares(req, res)
     return serveFile(res, path)
   }
@@ -168,7 +168,7 @@ export async function startServer({ port, dbPath, dev, clientIpHeader, admins = 
     }
     const ip = ipOf(req)
     const board = url.searchParams.get('board') ?? 'world'
-    if (!sameOrigin(req) || !BOARDS.some((b) => b.id === board) || (sockets.get(ip) ?? 0) >= SOCKETS_PER_IP) return socket.destroy()
+    if (!sameOrigin(req) || !boardOf(board) || (sockets.get(ip) ?? 0) >= SOCKETS_PER_IP) return socket.destroy()
     wss.handleUpgrade(req, socket, head, (ws) => {
       sockets.set(ip, (sockets.get(ip) ?? 0) + 1)
       ws.on('close', () => {

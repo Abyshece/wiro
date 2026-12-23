@@ -1,8 +1,10 @@
 import type { WebSocket } from 'ws'
 import {
-  BOARD, INK_COLORS, MAX_HEIGHT, MAX_REPLY, PLAZA, SQUIGGLES, TABLES, TILE_COUNT, TODAY, contains, overlaps, tilesOf,
+  BOARD, INK_COLORS, MAX_HEIGHT, MAX_REPLY, PLAZA, SQUIGGLES, TABLES, TODAY, contains, overlaps, tilesOf,
   type Box, type ClientMessage, type Corner, type Cursor, type Day, type Draft, type Found, type Item, type Me, type Patch, type Post, type Replay, type Reply, type Report, type ServerMessage,
 } from '../shared/protocol.ts'
+import { boardOf } from '../shared/boards.ts'
+import { plain } from '../shared/cities.ts'
 import { PROMPTS } from '../shared/prompts.ts'
 import type { Db, User } from './db.ts'
 import { limiter } from './auth.ts'
@@ -61,8 +63,6 @@ export function createHub(db: Db) {
 
 const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10)
 
-/** Without capitals and accents, so that "Sao Paulo" finds "São Paulo". */
-export const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 const known = new WeakMap<Item, { text: string; plain: string }>()
 /** An item's words as they are searched, worked out once. */
 function searchable(item: Item) {
@@ -81,7 +81,13 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
   const corners = createCorners(db, id)
   const clients = new Set<Client>()
   const newTile = () => ({ items: new Set<Item>(), viewers: new Set<Client>(), cursors: new Set<Client>(), moved: new Set<Client>() })
-  const tiles = Array.from({ length: TILE_COUNT }, newTile)
+  /** Made when first needed, as most boards only ever use a few. */
+  const tiles = new Map<number, ReturnType<typeof newTile>>()
+  function tileAt(n: number) {
+    let tile = tiles.get(n)
+    if (!tile) tiles.set(n, (tile = newTile()))
+    return tile
+  }
   let height = BOARD.h
   const dirty = new Map<number, Item>()
   const removed = new Set<number>()
@@ -97,7 +103,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
   function index(item: Item) {
     items.set(item.id, item)
     hub.owned.set(item.owner, ownedBy(item.owner).add(item))
-    for (const t of tilesOf(item)) tiles[t].items.add(item)
+    for (const t of tilesOf(item)) tileAt(t).items.add(item)
   }
   /** Makes the board taller once corners have taken up much of it. Returns whether it grew. */
   function grow() {
@@ -120,7 +126,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
     const data = JSON.stringify(m)
     for (const c of clients) sendRaw(c, data)
   }
-  const viewersOf = (list: number[]) => new Set(list.flatMap((t) => [...tiles[t].viewers]))
+  const viewersOf = (list: number[]) => new Set(list.flatMap((t) => [...tileAt(t).viewers]))
   const asCorner = ({ key: _key, people: _people, ...c }: StoredCorner, me: Me | null): Corner => ({
     ...c, color: userColor(c.owner), can: !!me && corners.mayDraw(corners.all.get(c.id)!, me.id),
   })
@@ -136,26 +142,26 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
   function hide(item: Item) {
     hidden.add(item.id)
     const on = tilesOf(item)
-    for (const t of on) tiles[t].items.delete(item)
+    for (const t of on) tileAt(t).items.delete(item)
     for (const c of viewersOf(on)) send(c, { t: 'removed', ids: [item.id] })
   }
   function unhide(item: Item) {
     if (!hidden.delete(item.id)) return
     const on = tilesOf(item)
-    for (const t of on) tiles[t].items.add(item)
+    for (const t of on) tileAt(t).items.add(item)
     for (const c of viewersOf(on)) send(c, { t: 'item', item })
   }
 
   const asCursor = (c: Client): Cursor => [c.cid, c.name, c.color, c.cursor!.x, c.cursor!.y, c.cursor!.ink]
 
   function setView(c: Client, next: Set<number>) {
-    for (const t of c.tiles) if (!next.has(t)) tiles[t].viewers.delete(c)
+    for (const t of c.tiles) if (!next.has(t)) tileAt(t).viewers.delete(c)
     const fresh = [...next].filter((t) => !c.tiles.has(t))
-    for (const t of fresh) tiles[t].viewers.add(c)
+    for (const t of fresh) tileAt(t).viewers.add(c)
     c.tiles = next
     if (!fresh.length) return
-    const found = new Set(fresh.flatMap((t) => [...tiles[t].items]))
-    const cursors = fresh.flatMap((t) => [...tiles[t].cursors].filter((o) => o !== c).slice(0, CURSORS_PER_TILE).map(asCursor))
+    const found = new Set(fresh.flatMap((t) => [...tileAt(t).items]))
+    const cursors = fresh.flatMap((t) => [...tileAt(t).cursors].filter((o) => o !== c).slice(0, CURSORS_PER_TILE).map(asCursor))
     send(c, { t: 'tiles', tiles: fresh, items: [...found], cursors })
   }
 
@@ -173,8 +179,8 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
       if (item[k] !== next[k]) Object.assign(patch, { [k]: next[k] })
     Object.assign(item, next)
     const after = tilesOf(item)
-    for (const t of before) tiles[t].items.delete(item)
-    for (const t of after) tiles[t].items.add(item)
+    for (const t of before) tileAt(t).items.delete(item)
+    for (const t of after) tileAt(t).items.add(item)
     dirty.set(item.id, item)
 
     // People who already had it get the difference; people it just moved in front of get all of it.
@@ -194,7 +200,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
       hidden.delete(item.id)
       ownedBy(item.owner).delete(item)
       const on = tilesOf(item)
-      for (const t of on) tiles[t].items.delete(item)
+      for (const t of on) tileAt(t).items.delete(item)
       for (const c of viewersOf(on)) byViewer.set(c, [...(byViewer.get(c) ?? []), item.id])
     }
     for (const [c, ids] of byViewer) send(c, { t: 'removed', ids })
@@ -217,7 +223,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
       db.archive(done, today.day)
       remove(done, true)
     }
-    const prompts = PROMPTS[id]
+    const prompts = PROMPTS[boardOf(id)!.city ? 'city' : id]
     db.startDay(id, day, prompts[Math.floor(Date.parse(day) / DAY) % prompts.length])
     today = db.day(id, day)!
     toAll({ t: 'today', today })
@@ -256,12 +262,12 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
       if (!at) return
       const tile = tilesOf(at)[0]
       if (c.cursor && c.cursor.tile !== tile) {
-        tiles[c.cursor.tile].cursors.delete(c)
-        tiles[c.cursor.tile].moved.add(c) // so people watching the old tile see it leave
+        tileAt(c.cursor.tile).cursors.delete(c)
+        tileAt(c.cursor.tile).moved.add(c) // so people watching the old tile see it leave
       }
       c.cursor = { x: at.x, y: at.y, ink: c.me && INK_COLORS.includes(m.ink) ? m.ink : '', tile }
-      tiles[tile].cursors.add(c)
-      tiles[tile].moved.add(c)
+      tileAt(tile).cursors.add(c)
+      tileAt(tile).moved.add(c)
       return
     }
 
@@ -357,9 +363,9 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
       if (clients.delete(c)) sawBoard(c)
       setView(c, new Set())
       if (!c.cursor) return
-      const t = tiles[c.cursor.tile]
+      const t = tileAt(c.cursor.tile)
       t.cursors.delete(c)
-      for (const tile of tiles) tile.moved.delete(c)
+      for (const tile of tiles.values()) tile.moved.delete(c)
       for (const v of t.viewers) send(v, { t: 'left', cid: c.cid })
     })
   }
@@ -368,7 +374,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
   turnDay()
 
   const cursorTimer = setInterval(() => {
-    for (const t of tiles) {
+    for (const t of tiles.values()) {
       if (!t.moved.size) continue
       const list = [...t.moved].slice(0, CURSORS_PER_TILE).map(asCursor)
       t.moved.clear()
@@ -512,7 +518,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
         return { key, people: [...people.values()] }
       },
       claim(user: User, input: Record<string, unknown>) {
-        const isTaken = (box: Box) => tilesOf(box).flatMap((t) => [...tiles[t].items]).some((i) => i.owner !== user.id && overlaps(i, box))
+        const isTaken = (box: Box) => tilesOf(box).flatMap((t) => [...tileAt(t).items]).some((i) => i.owner !== user.id && overlaps(i, box))
         const corner = announce(corners.claim(user, input, isTaken, height))
         if (grow()) toAll({ t: 'grow', height })
         return asCorner(corner, asMe(user))

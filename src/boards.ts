@@ -1,4 +1,4 @@
-import { BOARDS, boardOf, type BoardInfo } from '../shared/boards.ts'
+import { BOARDS, CITY_CARD, boardOf, type BoardInfo } from '../shared/boards.ts'
 import type { Box, Me } from '../shared/protocol.ts'
 import { authDialog, openAuth } from './auth.ts'
 import { flyTo } from './camera.ts'
@@ -9,7 +9,7 @@ import { state } from './state.ts'
 // Which board you're on. The address says so, like #startups, and maybe a spot or an invitation after it.
 
 export function placeInUrl() {
-  const m = /^#([a-z]+)(?:\/(\d+),(\d+),(\d+)|\/corner-(\d+)-([\w-]+))?$/.exec(location.hash)
+  const m = /^#([a-z]+(?:-[a-z]+)*)(?:\/(\d+),(\d+),(\d+)|\/corner-(\d+)-([\w-]+))?$/.exec(location.hash)
   if (!m || !boardOf(m[1])) return
   return {
     board: m[1],
@@ -56,27 +56,35 @@ export const boardsDialog = h('dialog', { class: 'boards', 'aria-labelledby': 'b
   pageLinks(),
 )
 /** Joined boards come first. Set when it opens, so nothing moves while someone is choosing. */
-let order = BOARDS
+let order: string[] = BOARDS.map((b) => b.id)
 
+export function factsOn(id: string) {
+  const info = known.get(id)
+  return [...(info?.here ? [`${info.here.toLocaleString()} here`] : []), ...(info?.asked ? [count(info.asked, 'question')] : [])].join(' · ')
+}
+/** Opens the list of cities. Set in ui.ts, as that list needs this file. */
+let chooseCity = () => {}
+export const onChooseCity = (f: () => void) => void (chooseCity = f)
+type Card = { icon: string; name: string; hint: string; color: string }
+const face = ({ icon, name, hint, color }: Card, facts: string, fresh = 0) => [
+  colored(h('span', { class: 'tile' }, icon), color),
+  h('span', {}, h('b', {}, name, ...(fresh ? [h('em', {}, `${fresh} new`)] : [])), h('span', {}, hint), h('small', {}, facts)),
+]
 function show() {
   logIn.hidden = !!state.me
-  grid.replaceChildren(
-    ...order.map(({ id, icon, name, hint, color }) => {
-      const info = known.get(id)
-      const facts = [...(info?.here ? [`${info.here.toLocaleString()} here`] : []), ...(info?.asked ? [count(info.asked, 'question')] : [])]
-      const enter = () => {
-        location.hash = id
-        boardsDialog.close()
-      }
-      return h('li', { 'aria-current': id === state.board },
-        h('button', { class: 'enter', click: enter },
-          colored(h('span', { class: 'tile' }, icon), color),
-          h('span', {}, h('b', {}, name, ...(info?.fresh ? [h('em', {}, `${info.fresh} new`)] : [])), h('span', {}, hint), h('small', {}, facts.join(' · '))),
-        ),
-        joinButton(id, show),
-      )
-    }),
-  )
+  const cities = [...known.values()].filter((b) => boardOf(b.id)?.city)
+  const here = cities.reduce((sum, b) => sum + b.here, 0)
+  const cityCard = h('li', {}, h('button', { class: 'enter', click: () => chooseCity() }, ...face(CITY_CARD, here ? `${here.toLocaleString()} here` : '')), h('span', { class: 'join-board', 'aria-hidden': true }, 'Choose'))
+  const cards = order.map((id) => {
+    const enter = () => {
+      location.hash = id
+      boardsDialog.close()
+    }
+    return h('li', { 'aria-current': id === state.board }, h('button', { class: 'enter', click: enter }, ...face(boardOf(id)!, factsOn(id), known.get(id)?.fresh)), joinButton(id, show))
+  })
+  // Cities stand second, after the world, unless someone has joined other boards.
+  cards.splice(order.indexOf('world') + 1, 0, cityCard)
+  grid.replaceChildren(...cards)
 }
 
 async function refresh() {
@@ -92,7 +100,8 @@ export async function openBoards() {
   show()
   boardsDialog.showModal()
   await refresh()
-  order = BOARDS.toSorted((a, b) => Number(!!known.get(b.id)?.joined) - Number(!!known.get(a.id)?.joined))
+  const joined = [...known.values()].filter((b) => b.joined && boardOf(b.id)).map((b) => b.id)
+  order = [...new Set([...joined, ...BOARDS.map((b) => b.id)])]
   show()
 }
 // Closing it without choosing leads to the world's board.

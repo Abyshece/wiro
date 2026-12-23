@@ -1,5 +1,6 @@
-import { BOARDS, type BoardInfo } from '../shared/boards.ts'
-import { asMe, createBoard, createHub, plain, popularity } from './board.ts'
+import { BOARDS, boardOf, type BoardInfo } from '../shared/boards.ts'
+import { plain } from '../shared/cities.ts'
+import { asMe, createBoard, createHub, popularity, type Board } from './board.ts'
 import type { Db, User } from './db.ts'
 import { HttpError } from './errors.ts'
 
@@ -11,46 +12,50 @@ const RESULTS = 40
 export type Boards = ReturnType<typeof createBoards>
 export function createBoards(db: Db, now: () => number = Date.now) {
   const hub = createHub(db)
-  const boards = new Map(BOARDS.map(({ id }) => [id, createBoard(id, db, hub, now)]))
-  const all = [...boards.values()]
-  function get(id: unknown) {
-    const board = boards.get(String(id))
-    if (!board) throw new HttpError(404, 'There’s no such board.')
+  const boards = new Map<string, Board>()
+  /** A city's board starts to exist when someone first goes there. */
+  function get(id: string) {
+    let board = boards.get(id)
+    if (board) return board
+    if (!boardOf(id)) throw new HttpError(404, 'There’s no such board.')
+    boards.set(id, (board = createBoard(id, db, hub, now)))
     return board
   }
+  for (const id of [...BOARDS.map((b) => b.id), ...db.boardIds()]) if (boardOf(id)) get(id)
 
   return {
     get,
     list(user: User | undefined) {
       const members = db.memberCounts()
       const seen = user ? db.boardsOf(user.id) : new Map<string, number>()
+      for (const id of seen.keys()) if (boardOf(id)) get(id)
       const list = [...boards].map(([id, board]): BoardInfo => {
         const since = seen.get(id)
         return { id, members: members.get(id) ?? 0, joined: since !== undefined, ...board.activity(since, user?.id) }
       })
       return { me: asMe(user), boards: list }
     },
-    join: (user: User, id: unknown, on: boolean) => db.setMember(get(id).id, user.id, on, now()),
+    join: (user: User, id: unknown, on: boolean) => db.setMember(get(String(id)).id, user.id, on, now()),
     search(query: unknown) {
       const typed = plain(String(query ?? '')).slice(0, 80).split(/[^\p{L}\p{N}]+/u).filter(Boolean)
       const words = typed.some((w) => !SMALL.has(w)) ? typed.filter((w) => !SMALL.has(w)) : typed
       if (words.join('').length < 2) return []
       // Corners first, then what people liked and answered most.
-      return all
+      return [...boards.values()]
         .flatMap((b) => b.search(words))
         .sort((a, b) => Number(b.kind === 'corner') - Number(a.kind === 'corner') || popularity(b) - popularity(a) || b.at - a.at)
         .slice(0, RESULTS)
     },
-    reports: () => all.flatMap((b) => b.reports()),
+    reports: () => [...boards.values()].flatMap((b) => b.reports()),
     /** Bans the user, removes everything they made and disconnects them. */
     ban(userId: number) {
       if (!db.ban(userId)) return false
       const touched = [...db.likedBy(userId), ...db.votedBy(userId).map(([id]) => id)]
-      for (const b of all) b.removePerson(userId)
+      for (const b of boards.values()) b.removePerson(userId)
       db.wipe(userId)
-      for (const b of all) b.refresh(touched)
+      for (const b of boards.values()) b.refresh(touched)
       return true
     },
-    close: () => all.forEach((b) => b.close()),
+    close: () => boards.forEach((b) => b.close()),
   }
 }

@@ -1,4 +1,5 @@
-import { BOARDS, boardOf } from '../shared/boards.ts'
+import { BOARDS, boardOf, cityBoard } from '../shared/boards.ts'
+import { CITIES, plain } from '../shared/cities.ts'
 import type { Found } from '../shared/protocol.ts'
 import { boardsDialog, visit } from './boards.ts'
 import { ago, h, icon } from './dom.ts'
@@ -29,7 +30,7 @@ const leave = () => {
   searchDialog.close()
   if (boardsDialog.open) boardsDialog.close()
 }
-const boardRow = ({ id, icon: picture, name, hint }: (typeof BOARDS)[number]) =>
+const boardRow = ({ id, icon: picture, name, hint }: NonNullable<ReturnType<typeof boardOf>>) =>
   h('li', {}, h('button', { click: () => ((location.hash = id), leave()) }, h('span', { class: 'asked' }, `${picture} ${name}`), h('small', {}, hint)))
 const row = (f: Found) => {
   const { icon: picture, name } = boardOf(f.board)!
@@ -47,7 +48,10 @@ async function search() {
     note.textContent = HINT
     return results.replaceChildren()
   }
-  const boards = BOARDS.filter((b) => b.name.toLowerCase().includes(words.toLowerCase()))
+  const boards = [
+    ...BOARDS.filter((b) => plain(b.name).includes(plain(words))),
+    ...CITIES.filter((c) => plain(c.name).startsWith(plain(words))).slice(0, 3).map((c) => boardOf(cityBoard(c))!),
+  ]
   try {
     const found = await api<Found[]>(`search?q=${encodeURIComponent(words)}`)
     if (turn !== asked) return // they typed on

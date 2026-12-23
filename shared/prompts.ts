@@ -1,5 +1,5 @@
 /**
- * One a day for each board, in order, then round again. Change the words freely; the day a prompt was used is
+ * One a day for each board, in order, then round again. All cities share `city`. Change the words freely; the day a prompt was used is
  * remembered separately.
  */
 export const PROMPTS: Record<string, string[]> = {
@@ -71,5 +71,20 @@ export const PROMPTS: Record<string, string[]> = {
     'Draw how you feel today', 'Draw a small win', 'Draw the best advice you ever got', 'Draw what helps on a bad day',
     'Draw someone you’re thankful for', 'Draw your perfect Sunday', 'Draw what you’d tell your younger self', 'Draw something you let go of',
     'Draw your morning', 'Draw a kind message for a stranger',
+  ],
+  books: [
+    'Draw the book you’re reading as one object', 'Draw a character everyone will recognize', 'Write a story in six words', 'Draw a cover for your life story',
+    'Draw your reading spot', 'Draw the villain’s breakfast', 'Continue the story next to yours', 'Draw a place from a book',
+    'Draw a word you love', 'Draw a bookmark',
+  ],
+  fitness: [
+    'Draw your route', 'Draw how you feel after a workout', 'Draw your worst exercise face', 'Draw a trophy for getting off the sofa',
+    'Draw your water bottle’s inner life', 'Draw your lucky shoes', 'Draw a stretch and let others try it', 'Draw your goal for this month',
+    'Draw a rest day', 'Draw a new Olympic event',
+  ],
+  city: [
+    'Draw your favorite spot in the city', 'Draw the view from your window', 'Draw what tourists always miss', 'Draw the food this city is known for',
+    'Draw your way home', 'Draw the weather today', 'Draw a landmark from memory', 'Draw something you’d change here',
+    'Draw a postcard to send from here', 'Draw the best place to sit', 'Draw your neighborhood as an animal', 'Draw the sound of this city',
   ],
 }

@@ -1,6 +1,7 @@
 import { boardOf } from '../shared/boards.ts'
 import type { Post } from '../shared/protocol.ts'
 import { count, infoOf, joinButton, loadBoards } from './boards.ts'
+import { onCityBoard, openCities } from './cities.ts'
 import { flyTo } from './camera.ts'
 import { ago, h, icon, iconButton, pageLinks, toast } from './dom.ts'
 import { api } from './net.ts'
@@ -36,6 +37,7 @@ function showAbout() {
     h('div', {}, h('h2', {}, `${picture} ${name}`), iconButton('close', 'Close posts', () => showPanel(false))),
     h('p', {}, hint),
     h('div', {}, h('small', {}, info ? count(info.members, 'member') : ''), joinButton(state.board, showAbout)),
+    ...(onCityBoard() ? [h('button', { class: 'change-city', click: openCities }, 'Choose another city')] : []),
   )
 }
 

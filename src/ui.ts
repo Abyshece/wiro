@@ -9,7 +9,8 @@ import { loadNews, newsBox, openReplies, repliesDialog } from './replies.ts'
 import { openReplay, replayDialog } from './replay.ts'
 import { boardOf } from '../shared/boards.ts'
 import { askDialog } from './ask.ts'
-import { boardsDialog, openBoards, visit } from './boards.ts'
+import { boardsDialog, onChooseCity, openBoards, visit } from './boards.ts'
+import { citiesDialog, openCities } from './cities.ts'
 import { searchButton, searchDialog } from './search.ts'
 import { postsButton, postsPanel } from './posts.ts'
 import { todayMenu, todayPill } from './today.ts'
@@ -395,8 +396,9 @@ document.querySelector('#ui')!.append(
     zoomLabel,
     iconButton('plus', 'Zoom in', () => zoomTo(state.camera.z * 1.25)),
   ),
-  context, joinBar, offline, postsPanel, todayMenu, boardsDialog, searchDialog, askDialog, peopleList, accountMenu, authDialog, reportsDialog, cornerDialog, repliesDialog, replayDialog, toasts,
+  context, joinBar, offline, postsPanel, todayMenu, boardsDialog, citiesDialog, searchDialog, askDialog, peopleList, accountMenu, authDialog, reportsDialog, cornerDialog, repliesDialog, replayDialog, toasts,
 )
+onChooseCity(openCities)
 boardsDialog.querySelector('ul')!.before(searchButton('Search all boards, like “Barcelona itinerary”'))
 setTool('select')
 showAccount()

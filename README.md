@@ -4,7 +4,7 @@ Open whiteboards for the whole world. Choose one and watch it live. Sign up and 
 
 - Live cursors, and you see lines appear while people are still drawing them
 - Sticky notes, text, pen, shapes, emoji, **questions** people can answer and **polls** they can vote in
-- **Twelve boards** to choose from, such as World, Startups & ideas or Study hall. Join one to see how much has been asked there since you last looked. Link straight to one with `/startups`
+- **Fourteen boards** to choose from, such as World, Startups & ideas or Study hall, and **one for each of 460 cities**. Join one to see how much has been asked there since you last looked. Link straight to one with `/startups`
 - A list of posts beside each board, and a **search** across all of them
 - **A prompt every day** in the middle of each board, with a fresh page at midnight UTC. Watch any day's page draw itself, and save it as a video
 - Squiggles to finish, and noughts and crosses with whoever is around
@@ -63,6 +63,7 @@ Your account menu now has **Reports**. Select anything on the board to delete it
 ## Make it yours
 
 - `shared/prompts.ts`: the daily prompts
+- `shared/cities.ts`: the cities. Don't rename one that is in use, because its board goes by its name
 - `shared/boards.ts`: the boards, their descriptions and colors. A new board needs prompts in `shared/prompts.ts` too
 - `use-cases.html`, `rules.html`, `privacy.html` and `terms.html`: the pages linked at the bottom. **The privacy policy and terms are plain-language drafts.** Before a big launch, add who runs the site and how to reach them, and have someone qualified check them
 

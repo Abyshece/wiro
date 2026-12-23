@@ -164,6 +164,7 @@ export function openDb(path: string) {
     unvote: db.prepare('DELETE FROM votes WHERE item_id = ? AND user_id = ? AND option = ?'),
     votes: db.prepare('SELECT option, COUNT(*) AS n FROM votes WHERE item_id = ? GROUP BY option'),
     voted: db.prepare('SELECT item_id AS id, option FROM votes WHERE user_id = ?'),
+    boardIds: db.prepare('SELECT board FROM items UNION SELECT board FROM corners'),
     memberCounts: db.prepare('SELECT board, COUNT(*) AS n FROM members GROUP BY board'),
     boardsOf: db.prepare('SELECT board, seen_at AS seen FROM members WHERE user_id = ?'),
     join: db.prepare('INSERT INTO members VALUES (?, ?, ?) ON CONFLICT DO NOTHING'),
@@ -244,6 +245,8 @@ export function openDb(path: string) {
       if (!q.unvote.run(item, user, option).changes) q.vote.run(item, user, option)
     },
     votedBy: (user: number) => (q.voted.all(user) as { id: number; option: number }[]).map((r): [number, number] => [r.id, r.option]),
+    /** The boards that have anything on them, or had. */
+    boardIds: () => (q.boardIds.all() as { board: string }[]).map((r) => r.board),
     memberCounts: () => new Map((q.memberCounts.all() as { board: string; n: number }[]).map((r) => [r.board, r.n])),
     /** The boards someone has joined, with when they last looked. */
     boardsOf: (user: number) => new Map((q.boardsOf.all(user) as { board: string; seen: number }[]).map((r) => [r.board, r.seen])),

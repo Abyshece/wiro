@@ -115,7 +115,6 @@ const COLS = Math.ceil(BOARD.w / TILE)
 /** How far down a board can ever grow. Tiles are numbered for all of it, so growing doesn't move any. */
 export const MAX_HEIGHT = 24_000
 const ROWS = MAX_HEIGHT / TILE
-export const TILE_COUNT = COLS * ROWS
 
 export function tilesOf(b: Box): number[] {
   const clamp = (v: number, max: number) => Math.min(max, Math.max(0, Math.floor(v / TILE)))

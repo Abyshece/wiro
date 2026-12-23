@@ -523,6 +523,17 @@ test('boards are separate places with people, posts, prompts and corners of thei
   assert.equal((await get<Post[]>('posts?board=startups&sort=top'))[0].id, first.id)
   assert.notEqual((await get<Post[]>('posts?board=startups'))[0].id, first.id)
 
+  // Cities: each has its own board, which appears once someone goes there.
+  assert.ok(!(await boards()).has('city-frankfurt'))
+  const local = await join_(fan, undefined, 'city-frankfurt')
+  await put(local, sticky({ text: 'Best view of the skyline?' }))
+  assert.equal((await boards()).get('city-frankfurt')!.here, 1)
+  assert.deepEqual((await get<Post[]>('posts?board=city-frankfurt')).map((p) => p.text), ['Best view of the skyline?'])
+  assert.deepEqual(await get<Post[]>('posts?board=city-berlin'), [])
+  assert.equal((await fetch(`${base()}/api/posts?board=city-atlantis`)).status, 404)
+  await ok(post('/api/boards/join', { id: 'city-berlin', on: true }, fan))
+  assert.equal((await boards(fan)).get('city-berlin')!.joined, true)
+
   // One corner on each board.
   await ok(post('/api/corner/claim?board=startups', spot(), cookie))
   assert.equal((await post('/api/corner/claim?board=startups', spot({ x: 9000 }), cookie)).status, 409)
@@ -541,6 +552,7 @@ test('boards are separate places with people, posts, prompts and corners of thei
   await server.close()
   server = await startServer(options)
   assert.equal((await get<Post[]>('posts?board=startups')).length, 3)
+  assert.equal((await boards()).get('city-frankfurt')!.here, 0) // still known, though nobody is there
   const mod = await signUp('Mo')
   await promote('Mo')
   await ok(post('/api/ban', { userId: first.owner }, mod))
