@@ -387,11 +387,11 @@ export async function showMembership() {
 boardsDialog.addEventListener('close', showJoin)
 
 document.querySelector('#ui')!.append(
-  h('header', {},
+  h('header', {}, h('div', { class: 'bar' },
     h('div', { class: 'panel' }, homeButton(), boardButton, joining, count),
+    h('div', { class: 'panel today' }, searchButton(), postsButton, todayPill),
     h('div', { class: 'panel' }, faces, h('button', { class: 'share', label: 'Copy a link to this spot', click: shareSpot }, icon('link'), h('span', {}, 'Share')), account),
-  ),
-  h('div', { class: 'panel today' }, searchButton(), postsButton, todayPill),
+  )),
   h('nav', {}, h('div', { class: 'stack' }, toolbar, h('div', { class: 'panel tools' }, iconButton('undo', 'Undo (Ctrl+Z)', undo))), options),
   h('div', { class: 'panel zooming' },
     iconButton('fit', 'See the whole board (Shift+1)', showAll),

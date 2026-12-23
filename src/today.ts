@@ -13,7 +13,7 @@ export const todayMenu = h('div', { class: 'panel menu', id: 'today', popover: '
 /** Only the world's board has a prompt. */
 export function showToday() {
   todayPill.hidden = !state.today.day
-  todayPill.replaceChildren(icon('today'), h('span', {}, h('small', {}, 'Today: '), state.today.prompt))
+  todayPill.replaceChildren(icon('today'), h('span', {}, h('small', {}, 'Today'), h('span', { class: 'prompt' }, `: ${state.today.prompt}`)))
 }
 
 const past = h('div')

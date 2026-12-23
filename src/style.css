@@ -31,8 +31,12 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .plain { padding: 9px 12px; font-weight: 600; }
 .danger { color: var(--danger); font-weight: 600; padding: 8px 10px; }
 
+/* Three groups in one row, with the same gap on both sides of the middle one. What goes when it gets tight is below. */
+#ui > header { display: block; container-type: inline-size; }
 header { position: fixed; inset: 12px calc(12px + var(--side)) auto 12px; display: flex; justify-content: space-between; gap: 12px; pointer-events: none; }
-header > * { pointer-events: auto; min-height: 48px; }
+.bar { display: flex; justify-content: space-between; gap: 12px; }
+.bar > :not(.today) { flex: none; }
+.bar > *, header > :not(.bar) { pointer-events: auto; min-height: 48px; }
 .logo { display: flex; align-items: center; gap: 4px; font-size: 20px; font-weight: 800; letter-spacing: -0.03em; padding: 0 10px 2px 8px; }
 .logo svg { width: 26px; height: 26px; margin-right: 4px; padding: 5px; border-radius: 7px; background: #ffd83d; fill: var(--ink); stroke: var(--ink); }
 .name { display: flex; align-items: center; gap: 7px; font-weight: 600; height: 40px; padding: 0 6px 0 10px; margin-right: 8px; min-width: 0; }
@@ -117,7 +121,7 @@ dialog.sheet:not([open]) { display: none; }
 .shapes { grid-column: 1 / -1; display: grid; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .options p { grid-column: 1 / -1; width: 200px; margin: 0; padding: 4px; }
 
-.today { position: fixed; top: 12px; left: calc(50% - var(--side) / 2); translate: -50% 0; height: 48px; max-width: min(calc(100vw - 830px), 640px); }
+.today { height: 48px; min-width: 0; }
 .today button { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 14px 0 10px; font-weight: 600; min-width: 0; }
 .today button:hover { background: #f1f2f5; }
 .today svg { color: var(--accent); flex: none; }
@@ -284,25 +288,35 @@ dialog.sheet:not([open]) { display: none; }
 .facts span { display: flex; align-items: center; gap: 4px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .facts svg { width: 15px; height: 15px; }
 
-@media (max-width: 1250px) { .today { top: 68px; max-width: min(640px, calc(100vw - 24px)); } #today { top: 124px; } .toasts { top: 126px; } }
 @media (min-width: 701px) { body.with-posts { --side: 300px; } }
-@media (min-width: 701px) and (max-width: 1550px) { body.with-posts :is(.today, .toasts) { top: 68px; max-width: min(640px, calc(100vw - 324px)); } body.with-posts #today { top: 124px; } body.with-posts .toasts { top: 126px; } }
-@media (min-width: 701px) and (max-width: 1050px) { body.with-posts :is(.count span, .share span, .faces, .joining) { display: none; } body.with-posts header .home .logo { gap: 0; padding: 0 2px 0 4px; font-size: 0; } body.with-posts header .home .logo svg { margin: 0; } body.with-posts .share { padding: 8px; } }
-@media (max-width: 700px) {
-  header > :first-child { min-width: 0; }
-  .today .search-button span { display: none; }
-  header .home .logo { gap: 0; padding: 0 2px 0 4px; font-size: 0; }
-  header .home .logo svg { margin: 0; }
-  .thread, .thread.away { left: 12px; right: 12px; top: auto; bottom: 76px; width: auto; visibility: visible; }
+@container (max-width: 1240px) { .prompt, .bar .faces .avatar:nth-child(n + 3) { display: none; } }
+@container (max-width: 1030px) {
+  .bar :is(.count span, .share span, .joining) { display: none; }
+  .bar .logo { gap: 0; padding: 0 2px 0 4px; font-size: 0; }
+  .bar .logo svg { margin: 0; }
+  .bar .share { padding: 8px; }
+}
+@container (max-width: 780px) {
+  .bar .faces, .bar .search-button span { display: none; }
   .today .search-button { padding: 0 10px; }
+}
+/* Too narrow for one row: the middle group goes below, as wide as the two above it. */
+@container (max-width: 600px) {
+  .bar { display: grid; grid-template-columns: minmax(0, auto) auto; justify-content: space-between; gap: 8px 12px; }
+  .bar > :first-child { min-width: 0; }
+  .bar .today { grid-area: 2 / 1 / 3 / 3; }
+  .bar .today .search-button { flex: 1; }
+  .bar .today .search-button span { display: block; }
+}
+@media (max-width: 624px) { #today { top: 124px; } .toasts { top: 126px; } }
+@media (min-width: 701px) and (max-width: 924px) { body.with-posts #today { top: 124px; } body.with-posts .toasts { top: 126px; } }
+@media (max-width: 700px) {
+  .thread, .thread.away { left: 12px; right: 12px; top: auto; bottom: 76px; width: auto; visibility: visible; }
   .account .plain { white-space: nowrap; }
   .boards { padding: 14px 16px 20px; }
   .name { margin-right: 4px; padding-left: 8px; }
   .posts { left: 0; width: auto; border: 0; }
-  .joining { display: none; }
-  .count span, .share span, .zooming { display: none; }
-  .share { padding: 8px; }
-  .faces .avatar:nth-child(n + 3) { display: none; }
+  .zooming { display: none; }
   nav { left: 50%; top: auto; bottom: max(12px, env(safe-area-inset-bottom)); translate: -50% 0; flex-direction: column-reverse; }
   .stack { display: flex; }
   .stack .panel + .panel { display: none; }
