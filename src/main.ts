@@ -1,16 +1,20 @@
 import '@fontsource-variable/onest'
 import './style.css'
-import { tilesOf, type ServerMessage } from '../shared/protocol.ts'
+import { BOARD, TODAY, tilesOf, type ServerMessage } from '../shared/protocol.ts'
 import { confirmAdd, forgetHistory, onNotice } from './actions.ts'
-import { flyTo, lookAt, syncView } from './camera.ts'
+import { openAuth } from './auth.ts'
+import { flyTo, lookAt, startAt, syncView } from './camera.ts'
+import { toast } from './dom.ts'
 import { placeEditor } from './editor.ts'
 import { onInput, select } from './input.ts'
 import { connect } from './net.ts'
 import { onRender, redraw } from './render.ts'
 import { putCursor, putItem, sortItems, state } from './state.ts'
-import { acceptInvite, nameCorner, openAuth, openCorner, placeUi, selectionChanged, setTool, showAccount, showPeople, showStatus, toast } from './ui.ts'
+import { showToday } from './today.ts'
+import { repliesChanged } from './replies.ts'
+import { acceptInvite, cleanUp, nameCorner, openCorner, placeUi, selectionChanged, setTool, showAccount, showPeople, showStatus, showUnread } from './ui.ts'
 
-onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, nameCorner, toast })
+onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, nameCorner, cleanUp, toast })
 onNotice(toast)
 onRender(() => {
   placeUi()
@@ -38,10 +42,18 @@ function receive(m: ServerMessage) {
       state.cid = m.cid
       // Start over: anything could have changed while we were away.
       for (const known of [state.items, state.cursors, state.pending, state.tiles, state.corners]) known.clear()
+      BOARD.h = m.height
+      state.today = m.today
+      state.games = new Map(m.games.map((g) => [g.table, g]))
+      state.liked = new Set(m.liked)
+      state.unread = m.unread
+      showToday()
       for (const corner of m.corners) state.corners.set(corner.id, corner)
       if (!state.me) setTool('select')
       showAccount()
-      if (!placed) lookAt(...(spotInUrl() ?? ([m.focus.x, m.focus.y, 0.6] as const)))
+      const spot = spotInUrl()
+      if (!placed && spot) lookAt(...spot)
+      else if (!placed) startAt(TODAY)
       placed = true
       syncView()
       const invite = inviteInUrl()
@@ -67,6 +79,8 @@ function receive(m: ServerMessage) {
     case 'patch': {
       const item = state.items.get(m.id)
       if (item) putItem(Object.assign(item, m.patch))
+      if (m.patch.likes !== undefined && m.id === state.selected) selectionChanged()
+      if (m.patch.replies !== undefined) repliesChanged(m.id)
       break
     }
     case 'removed':
@@ -84,6 +98,21 @@ function receive(m: ServerMessage) {
       break
     case 'cornerGone':
       state.corners.delete(m.id)
+      break
+    case 'today':
+      state.today = m.today
+      showToday()
+      break
+    case 'game':
+      state.games.set(m.game.table, m.game)
+      break
+    case 'grow':
+      BOARD.h = m.height
+      syncView()
+      break
+    case 'news':
+      state.unread = m.unread
+      showUnread()
       break
     case 'people':
       state.online = m.count

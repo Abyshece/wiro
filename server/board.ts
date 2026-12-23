@@ -1,13 +1,15 @@
 import type { WebSocket } from 'ws'
 import {
-  INK_COLORS, TILE_COUNT, BOARD, overlaps, tilesOf,
-  type Box, type ClientMessage, type Corner, type Cursor, type Draft, type Item, type Me, type Patch, type Report, type ServerMessage,
+  INK_COLORS, BOARD, MAX_REPLY, PLAZA, SQUIGGLES, TABLES, TODAY, contains, overlaps, tileCount, tilesOf,
+  type Box, type ClientMessage, type Corner, type Cursor, type Day, type Draft, type Item, type Me, type Patch, type Replay, type Reply, type Report, type ServerMessage,
 } from '../shared/protocol.ts'
+import { PROMPTS } from '../shared/prompts.ts'
 import type { Db, User } from './db.ts'
 import { limiter } from './auth.ts'
 import { createCorners, type StoredCorner } from './corners.ts'
 import { HttpError } from './errors.ts'
-import { applyPatch, cleanBox, cleanDraft } from './validate.ts'
+import { createGames } from './games.ts'
+import { applyPatch, cleanBox, cleanDraft, cleanText } from './validate.ts'
 
 const MAX_ITEMS_PER_USER = 2000
 const DAY = 86_400_000
@@ -15,6 +17,15 @@ const DAY = 86_400_000
 const MAX_ITEMS_FIRST_DAY = 300
 const MAX_COPIES = 3
 const REPORTS_TO_HIDE = 3
+const MAX_REPLIES_FIRST_DAY = 30
+const MAX_REPLAY = 3000
+/** Coordinates in one replay, which keeps it to a few megabytes at most. */
+const MAX_REPLAY_POINTS = 400_000
+const BASE_HEIGHT = 8000
+const GROW_BY = 2000
+const MAX_HEIGHT = 40_000
+/** The board grows once corners cover this much of what can be claimed. */
+const CROWDED = 0.35
 const CURSORS_PER_TILE = 60
 const PEOPLE_LISTED = 40
 
@@ -32,27 +43,29 @@ type Client = {
 
 export const userColor = (id: number) => INK_COLORS[1 + (id % (INK_COLORS.length - 2))]
 
-export function createBoard(db: Db) {
+const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10)
+
+export type Board = ReturnType<typeof createBoard>
+export function createBoard(db: Db, now: () => number = Date.now) {
   const items = new Map<number, Item>()
   const owned = new Map<number, Set<Item>>()
   const hidden = new Set<number>()
   const corners = createCorners(db)
   const clients = new Set<Client>()
-  const tiles = Array.from({ length: TILE_COUNT }, () => ({
-    items: new Set<Item>(),
-    viewers: new Set<Client>(),
-    cursors: new Set<Client>(),
-    moved: new Set<Client>(),
-  }))
+  const newTile = () => ({ items: new Set<Item>(), viewers: new Set<Client>(), cursors: new Set<Client>(), moved: new Set<Client>() })
+  const tiles: ReturnType<typeof newTile>[] = []
   const dirty = new Map<number, Item>()
   const removed = new Set<number>()
-  let nextItem = 1
+  let nextItem = db.lastItemId() + 1
   let nextCid = 1
-  let focus = { x: BOARD.w / 2, y: BOARD.h / 2 }
+  let today: Day = db.days()[0] ?? { day: '', prompt: '' }
+  const games = createGames((game) => toAll({ t: 'game', game }))
 
   const mayAdd = limiter(3, 60)
   const mayUpdate = limiter(30, 60)
   const mayReport = limiter(0.1, 10)
+  const mayLike = limiter(1, 30)
+  const mayPlay = limiter(3, 20)
   const mayTalk = limiter(100, 200)
 
   const ownedBy = (user: number) => owned.get(user) ?? new Set<Item>()
@@ -60,16 +73,26 @@ export function createBoard(db: Db) {
     items.set(item.id, item)
     owned.set(item.owner, ownedBy(item.owner).add(item))
     for (const t of tilesOf(item)) tiles[t].items.add(item)
-    // Newcomers land where things are happening, but not where they aren't allowed to join in.
-    if ([...corners.all.values()].every((c) => c.open || !overlaps(c, item))) focus = { x: item.x + item.w / 2, y: item.y + item.h / 2 }
   }
-  for (const item of db.loadItems()) {
-    index(item)
-    nextItem = item.id + 1
+  /** Tall enough for everything on it, with room left for new corners. Never shrinks while running. */
+  function fitHeight(atLeast: number) {
+    const claimed = [...corners.all.values()].reduce((sum, c) => sum + c.w * c.h, 0)
+    let height = atLeast
+    while (height < MAX_HEIGHT && claimed > CROWDED * (BOARD.w * height - PLAZA.w * PLAZA.h)) height += GROW_BY
+    BOARD.h = height
+    while (tiles.length < tileCount()) tiles.push(newTile())
   }
+  const saved = db.loadItems()
+  const lowest = [...saved, ...corners.all.values()].reduce((low, b) => Math.max(low, b.y + b.h), BASE_HEIGHT)
+  fitHeight(Math.ceil(lowest / GROW_BY) * GROW_BY)
+  saved.forEach(index)
 
   const sendRaw = (c: Client, data: string) => c.ws.readyState === c.ws.OPEN && c.ws.send(data)
   const send = (c: Client, m: ServerMessage) => sendRaw(c, JSON.stringify(m))
+  const toAll = (m: ServerMessage) => {
+    const data = JSON.stringify(m)
+    for (const c of clients) sendRaw(c, data)
+  }
   const viewersOf = (list: number[]) => new Set(list.flatMap((t) => [...tiles[t].viewers]))
   const asCorner = ({ key: _key, people: _people, ...c }: StoredCorner, me: Me | null): Corner => ({
     ...c, color: userColor(c.owner), can: !!me && corners.mayDraw(corners.all.get(c.id)!, me.id),
@@ -80,7 +103,7 @@ export function createBoard(db: Db) {
   }
   function dropCorner(id: number) {
     corners.drop(id)
-    for (const c of clients) send(c, { t: 'cornerGone', id })
+    toAll({ t: 'cornerGone', id })
   }
 
   function hide(item: Item) {
@@ -110,7 +133,7 @@ export function createBoard(db: Db) {
   }
 
   function add(user: Me, draft: Draft): Item {
-    const item: Item = { ...draft, id: nextItem++, owner: user.id, by: user.name }
+    const item: Item = { ...draft, id: nextItem++, owner: user.id, by: user.name, at: now(), likes: 0, replies: 0 }
     index(item)
     dirty.set(item.id, item)
     return item
@@ -134,12 +157,13 @@ export function createBoard(db: Db) {
     for (const c of viewersOf([...before, ...after])) if (c !== except) sendRaw(c, had.has(c) ? patchData : itemData)
   }
 
-  function remove(list: Item[]) {
+  /** Takes things off the board. Unless `keep`, they are deleted for good. */
+  function remove(list: Item[], keep = false) {
     const byViewer = new Map<Client, number[]>()
     for (const item of list) {
       items.delete(item.id)
       dirty.delete(item.id)
-      removed.add(item.id)
+      if (!keep) removed.add(item.id)
       hidden.delete(item.id)
       ownedBy(item.owner).delete(item)
       const on = tilesOf(item)
@@ -154,6 +178,40 @@ export function createBoard(db: Db) {
     db.save(dirty.values(), removed)
     dirty.clear()
     removed.clear()
+  }
+
+  /** At midnight UTC the prompt's area starts fresh. What was there stays in the archive, to watch later. */
+  function turnDay() {
+    const day = dayOf(now())
+    if (day <= today.day) return
+    if (today.day) {
+      const done = [...items.values()].filter((i) => [TODAY, ...SQUIGGLES].some((b) => contains(b, i)))
+      flush()
+      db.archive(done, today.day)
+      remove(done, true)
+    }
+    db.startDay(day, PROMPTS[Math.floor(Date.parse(day) / DAY) % PROMPTS.length])
+    today = db.day(day)!
+    toAll({ t: 'today', today })
+  }
+
+  /** Updates the counts everyone sees on an item, and tells whoever made it. */
+  function recount(item: Item) {
+    const patch = db.counts(item.id)
+    Object.assign(item, patch)
+    for (const c of viewersOf(tilesOf(item))) send(c, { t: 'patch', id: item.id, patch })
+    for (const c of clients) if (c.me?.id === item.owner) send(c, { t: 'news', unread: db.unread(item.owner) })
+  }
+
+  /** Why someone can't put something here, or nothing if they can. */
+  function refusal(box: Box, user: number) {
+    if (TABLES.some((t) => overlaps(t, box))) return 'That’s in the way of the game tables.'
+    const corner = corners.refusing(box, user)
+    return corner && `${corner.by} chooses who can draw in “${corner.name}”.`
+  }
+  const mayTidy = (user: { id: number; admin: unknown }, item: Item) => {
+    const corner = corners.ownedBy(user.id)
+    return item.owner === user.id || !!user.admin || (!!corner && overlaps(corner, item))
   }
 
   function handle(c: Client, m: ClientMessage) {
@@ -183,14 +241,14 @@ export function createBoard(db: Db) {
       const refuse = (text: string) => send(c, { t: 'notice', text, ref: Number(m.ref) })
       if (!mayAdd(me.id)) return refuse('That was a lot at once. Wait a few seconds and carry on.')
       const had = ownedBy(me.id)
-      if (had.size >= MAX_ITEMS_FIRST_DAY && Date.now() - c.since < DAY)
+      if (had.size >= MAX_ITEMS_FIRST_DAY && now() - c.since < DAY)
         return refuse(`New accounts can add ${MAX_ITEMS_FIRST_DAY} things on their first day. You can add more tomorrow.`)
       if (had.size >= MAX_ITEMS_PER_USER)
         return refuse(`You have ${MAX_ITEMS_PER_USER} things on the board, which is the limit. Delete some to add more.`)
       const draft = cleanDraft(m.item)
       if (!draft) return refuse('That doesn’t fit on the board. Try it further from the edge, or smaller.')
-      const refusing = corners.refusing(draft, me.id)
-      if (refusing) return refuse(`${refusing.by} chooses who can draw in “${refusing.name}”.`)
+      const why = refusal(draft, me.id)
+      if (why) return refuse(why)
       const words = draft.text.trim().toLowerCase()
       if (words.length >= 8 && [...had].filter((i) => i.text.trim().toLowerCase() === words).length >= MAX_COPIES)
         return refuse(`You’ve already put that on the board ${MAX_COPIES} times.`)
@@ -201,24 +259,34 @@ export function createBoard(db: Db) {
       return
     }
 
+    if (m.t === 'play') {
+      const why = mayPlay(me.id) ? games.play(me, m.table, m.cell) : undefined
+      return why ? send(c, { t: 'notice', text: why }) : undefined
+    }
+
     const item = items.get(m.id)
     if (!item || hidden.has(item.id)) return
     if (m.t === 'report') {
       if (!mayReport(me.id)) return send(c, { t: 'notice', text: 'You’ve sent a lot of reports. Try again in a minute.' })
       flush() // the report row points at the item row
-      if (db.report(item.id, me.id, Date.now() - c.since >= DAY) >= REPORTS_TO_HIDE) hide(item)
+      if (db.report(item.id, me.id, now() - c.since >= DAY) >= REPORTS_TO_HIDE) hide(item)
       return send(c, { t: 'notice', text: 'Reported. A moderator will look at it.' })
     }
     const mine = item.owner === me.id
+    if (m.t === 'like') {
+      if (mine || !mayLike(me.id)) return
+      flush() // the like row points at the item row
+      if (db.setLike(item.id, me.id, m.on === true, now())) recount(item)
+      return
+    }
     if (m.t === 'remove') {
-      const corner = corners.ownedBy(me.id)
-      if (mine || me.admin || (corner && overlaps(corner, item))) remove([item])
+      if (mayTidy(me, item)) remove([item])
     } else if (m.t === 'update' && mine) {
       const next = mayUpdate(me.id) ? applyPatch(item, m.patch) : null
-      const refusing = next && corners.refusing(next, me.id)
-      if (next && !refusing) return change(item, next, c)
+      const why = next && refusal(next, me.id)
+      if (next && !why) return change(item, next, c)
       send(c, { t: 'item', item }) // put the sender's copy back
-      if (refusing) send(c, { t: 'notice', text: `${refusing.by} chooses who can draw in “${refusing.name}”.` })
+      if (why) send(c, { t: 'notice', text: why })
     }
   }
 
@@ -226,7 +294,12 @@ export function createBoard(db: Db) {
     const me = user ? { id: user.id, name: user.name, color: userColor(user.id), admin: !!user.admin } : null
     const c: Client = { ws, cid: nextCid++, me, since: user?.created ?? 0, name: me?.name ?? 'Guest', color: me?.color ?? '#868E96', tiles: new Set(), cursor: null }
     clients.add(c)
-    send(c, { t: 'hello', me, cid: c.cid, focus, corners: [...corners.all.values()].map((k) => asCorner(k, me)) })
+    send(c, {
+      t: 'hello', me, cid: c.cid, today, games: games.all(), height: BOARD.h,
+      corners: [...corners.all.values()].map((k) => asCorner(k, me)),
+      liked: me ? db.likedBy(me.id) : [],
+      unread: me ? db.unread(me.id) : 0,
+    })
     sendRaw(c, peopleData())
 
     ws.on('message', (data) => {
@@ -249,7 +322,8 @@ export function createBoard(db: Db) {
     })
   }
 
-  for (const { id, trusted } of db.reports()) if (trusted >= REPORTS_TO_HIDE) hide(items.get(id)!)
+  for (const { id, trusted } of db.reports()) if (trusted >= REPORTS_TO_HIDE && items.has(id)) hide(items.get(id)!)
+  turnDay()
 
   const cursorTimer = setInterval(() => {
     for (const t of tiles) {
@@ -271,23 +345,100 @@ export function createBoard(db: Db) {
   const peopleTimer = setInterval(() => {
     const data = peopleData()
     for (const c of clients) sendRaw(c, data)
+    turnDay()
+    games.tidy()
   }, 2000)
 
   const saveTimer = setInterval(flush, 1000)
 
+  const asReply = (r: Omit<Reply, 'canDelete'>, user: User | undefined): Reply => {
+    const item = items.get(r.item)
+    return { ...r, canDelete: !!user && (r.user === user.id || !!user.admin || (!!item && mayTidy(user, item))) }
+  }
+  function findReply(id: number) {
+    const reply = db.reply(id)
+    if (!reply) throw new HttpError(404, 'That reply is gone.')
+    return reply
+  }
+
   return {
     connect,
     reports: (): Report[] => [
+      ...db.reportedReplies().map((r) => ({ reply: asReply(r, undefined), count: 1 })),
       ...db.cornerReports().map(({ id, count }) => ({ corner: asCorner(corners.all.get(id)!, null), count })),
-      ...db.reports().flatMap(({ id, count }) => (items.has(id) ? [{ item: items.get(id)!, count, hidden: hidden.has(id) }] : [])).slice(0, 100),
+      ...db.reports().slice(0, 100).flatMap(({ id, count, trusted }) => {
+        const found = items.has(id) ? { item: items.get(id)!, day: null } : db.archivedItem(id)
+        return found ? [{ ...found, count, hidden: trusted >= REPORTS_TO_HIDE }] : []
+      }),
     ],
     /** A moderator decided it can stay. */
-    keep({ itemId, cornerId }: { itemId?: unknown; cornerId?: unknown }) {
+    keep({ itemId, cornerId, replyId }: { itemId?: unknown; cornerId?: unknown; replyId?: unknown }) {
+      if (replyId) return db.keepReply(Number(replyId))
       if (cornerId) return db.dismissCornerReports(Number(cornerId))
+      db.dismissReports(Number(itemId))
       const item = items.get(Number(itemId))
-      if (!item) return
-      db.dismissReports(item.id)
-      unhide(item)
+      if (item) unhide(item)
+    },
+    /** Works on past days' drawings too, which are no longer on the board. */
+    deleteItem(id: number) {
+      const item = items.get(id)
+      if (item) return remove([item])
+      if (db.archivedItem(id)) removed.add(id)
+    },
+    /** Removes what was added to an area in the last while. With `count`, only says how much that would be. */
+    clear(input: { minutes?: unknown; count?: unknown } & Partial<Box>) {
+      const { x, y, w, h } = input
+      const minutes = Number(input.minutes)
+      if (![x, y, w, h, minutes].every(Number.isFinite)) throw new HttpError(400, 'Pick an area and a time.')
+      const box = { x, y, w, h } as Box
+      const found = [...items.values()].filter((i) => contains(box, i) && i.at >= now() - minutes * 60_000)
+      if (!input.count) remove(found)
+      return { count: found.length }
+    },
+    days: {
+      list: () => db.days().filter((d) => d.day === today.day || d.count > 0),
+      replay(day: string, wholeBoard: boolean): Replay {
+        const that = db.day(day)
+        if (!that) throw new HttpError(404, 'There’s nothing from that day.')
+        const live = wholeBoard || day === today.day
+        const reported = new Set(db.reports().flatMap((r) => (r.trusted >= REPORTS_TO_HIDE ? [r.id] : [])))
+        let room = MAX_REPLAY_POINTS
+        const found = (live ? [...items.values()] : db.archivedItems(day))
+          .filter((i) => !reported.has(i.id) && (wholeBoard ? dayOf(i.at) === day : contains(TODAY, i)))
+          .slice(-MAX_REPLAY)
+          .reverse()
+          .filter((i) => (room -= i.points.length) >= 0)
+        return { ...that, items: found.reverse() }
+      },
+    },
+    social: {
+      replies: (user: User | undefined, id: number) => db.replies(id).map((r) => asReply(r, user)),
+      reply(user: User, id: number, input: unknown) {
+        const item = items.get(id)
+        if (!item || hidden.has(id)) throw new HttpError(404, 'That’s no longer on the board.')
+        const text = cleanText(input)?.trim()
+        if (!text || text.length > MAX_REPLY) throw new HttpError(400, `Write up to ${MAX_REPLY} characters.`)
+        const { total, same } = db.repliesBy(user.id, text)
+        if (text.length >= 8 && (same ?? 0) >= MAX_COPIES) throw new HttpError(429, `You’ve already said that ${MAX_COPIES} times.`)
+        if (total >= MAX_REPLIES_FIRST_DAY && now() - user.created < DAY) throw new HttpError(429, 'New accounts can only reply so much on their first day. You can say more tomorrow.')
+        flush() // the reply row points at the item row
+        db.addReply(id, user.id, text, now())
+        recount(item)
+      },
+      deleteReply(user: User, id: number) {
+        const reply = asReply(findReply(id), user)
+        if (!reply.canDelete) throw new HttpError(403, 'You can’t delete that.')
+        db.dropReply(id)
+        const item = items.get(reply.item)
+        if (item) recount(item)
+      },
+      reportReply: (id: number) => db.reportReply(findReply(id).id),
+      /** Reading the list marks it as read. */
+      news(user: User) {
+        const list = db.news(user.id)
+        db.markRead(user.id, now())
+        return list
+      },
     },
     corner: {
       mine(user: User) {
@@ -296,7 +447,11 @@ export function createBoard(db: Db) {
       },
       claim(user: User, input: Record<string, unknown>) {
         const isTaken = (box: Box) => tilesOf(box).flatMap((t) => [...tiles[t].items]).some((i) => i.owner !== user.id && overlaps(i, box))
-        return announce(corners.claim(user, input, isTaken)).id
+        const { id } = announce(corners.claim(user, input, isTaken))
+        const before = BOARD.h
+        fitHeight(before)
+        if (BOARD.h > before) toAll({ t: 'grow', height: BOARD.h })
+        return id
       },
       update: (user: User, input: Record<string, unknown>) => void announce(corners.update(user.id, input)),
       join: (user: User, id: number, key: unknown) => void announce(corners.join({ id: user.id, name: user.name }, id, key)),
@@ -323,6 +478,10 @@ export function createBoard(db: Db) {
     ban(userId: number) {
       if (!db.ban(userId)) return false
       remove([...ownedBy(userId)])
+      flush()
+      const liked = db.likedBy(userId)
+      db.wipe(userId)
+      for (const id of liked) if (items.has(id)) recount(items.get(id)!)
       const corner = corners.ownedBy(userId)
       if (corner) dropCorner(corner.id)
       for (const c of clients)

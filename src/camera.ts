@@ -1,4 +1,4 @@
-import { BOARD, tilesOf } from '../shared/protocol.ts'
+import { BOARD, tilesOf, type Box } from '../shared/protocol.ts'
 import { send } from './net.ts'
 import { redraw, toWorld, viewBox } from './render.ts'
 import { dropUnwatched, state } from './state.ts'
@@ -68,6 +68,10 @@ export function flyTo(x: number, y: number, z = Math.max(0.5, state.camera.z)) {
   flight = requestAnimationFrame(step)
 }
 
+/** How far to zoom so an area fits between the toolbars. */
+const zoomFor = (b: Box) => Math.min(1, (innerWidth - (innerWidth < 700 ? 24 : 160)) / b.w, (innerHeight - 250) / b.h)
+export const showBox = (b: Box) => flyTo(b.x + b.w / 2, b.y + b.h / 2, zoomFor(b))
+export const startAt = (b: Box) => lookAt(b.x + b.w / 2, b.y + b.h / 2, zoomFor(b))
 export const showAll = () => flyTo(BOARD.w / 2, BOARD.h / 2, Math.min((innerWidth - 160) / BOARD.w, (innerHeight - 140) / BOARD.h))
 
 addEventListener('resize', moved)

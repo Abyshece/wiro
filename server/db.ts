@@ -1,10 +1,18 @@
 import { DatabaseSync } from 'node:sqlite'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
-import type { Draft, Item } from '../shared/protocol.ts'
+import type { Box, Day, Draft, Item, News, Reply } from '../shared/protocol.ts'
 import type { StoredCorner } from './corners.ts'
 
 export type User = { id: number; name: string; admin: number; banned: number; pass: string; created: number }
+
+const ITEM = `SELECT i.id, i.owner, i.data, i.created AS at, u.name AS by,
+  (SELECT COUNT(*) FROM likes WHERE item_id = i.id) AS likes, (SELECT COUNT(*) FROM replies WHERE item_id = i.id) AS replies
+  FROM items i JOIN users u ON u.id = i.owner`
+const REPLY = 'SELECT r.id, r.item_id AS item, r.user_id AS user, u.name AS by, r.text, r.at FROM replies r JOIN users u ON u.id = r.user_id'
+type ItemRow = Omit<Item, keyof Draft> & { data: string }
+const toItem = ({ data, ...row }: ItemRow): Item => ({ ...(JSON.parse(data) as Draft), ...row })
+type StoredReply = Omit<Reply, 'canDelete'>
 
 export function openDb(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
@@ -67,6 +75,36 @@ export function openDb(path: string) {
       PRAGMA user_version = 1;
       COMMIT;
     `)
+  if (version < 2)
+    db.exec(`
+      BEGIN;
+      ALTER TABLE users ADD COLUMN read_at INTEGER NOT NULL DEFAULT 0;
+      -- The day whose prompt this was drawn for, once that day is over.
+      ALTER TABLE items ADD COLUMN archived TEXT;
+      CREATE INDEX items_owner ON items (owner);
+      CREATE INDEX items_archived ON items (archived) WHERE archived IS NOT NULL;
+      CREATE TABLE days (day TEXT PRIMARY KEY, prompt TEXT NOT NULL);
+      CREATE TABLE likes (
+        item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        at INTEGER NOT NULL,
+        PRIMARY KEY (item_id, user_id)
+      );
+      CREATE INDEX likes_user ON likes (user_id);
+      CREATE TABLE replies (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        text TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        -- 1 when reported, -1 once a moderator has said it can stay.
+        reported INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX replies_item ON replies (item_id);
+      CREATE INDEX replies_user ON replies (user_id);
+      PRAGMA user_version = 2;
+      COMMIT;
+    `)
 
   const nameKey = (name: string) => name.normalize('NFKC').toLowerCase()
   const q = {
@@ -79,8 +117,42 @@ export function openDb(path: string) {
     dropSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
     ban: db.prepare('UPDATE users SET banned = 1 WHERE id = ? AND admin = 0'),
     makeAdmin: db.prepare('UPDATE users SET admin = 1 WHERE name_key = ?'),
-    items: db.prepare('SELECT i.id, i.owner, i.data, u.name FROM items i JOIN users u ON u.id = i.owner ORDER BY i.id'),
-    putItem: db.prepare('INSERT INTO items VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data'),
+    items: db.prepare(`${ITEM} WHERE i.archived IS NULL ORDER BY i.id`),
+    archived: db.prepare(`${ITEM} WHERE i.archived = ? ORDER BY i.id`),
+    archivedItem: db.prepare(`${ITEM.replace('SELECT', 'SELECT i.archived AS day,')} WHERE i.id = ? AND i.archived IS NOT NULL`),
+    lastItem: db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM items'),
+    archive: db.prepare('UPDATE items SET archived = ? WHERE id = ?'),
+    dropOwned: db.prepare('DELETE FROM items WHERE owner = ?'),
+    dropLikes: db.prepare('DELETE FROM likes WHERE user_id = ?'),
+    dropReplies: db.prepare('DELETE FROM replies WHERE user_id = ?'),
+    startDay: db.prepare('INSERT INTO days VALUES (?, ?) ON CONFLICT DO NOTHING'),
+    days: db.prepare('SELECT d.day, d.prompt, (SELECT COUNT(*) FROM items i WHERE i.archived = d.day) AS count FROM days d ORDER BY d.day DESC LIMIT 60'),
+    day: db.prepare('SELECT day, prompt FROM days WHERE day = ?'),
+    like: db.prepare('INSERT INTO likes VALUES (?, ?, ?) ON CONFLICT DO NOTHING'),
+    unlike: db.prepare('DELETE FROM likes WHERE item_id = ? AND user_id = ?'),
+    liked: db.prepare('SELECT item_id AS id FROM likes WHERE user_id = ?'),
+    counts: db.prepare('SELECT (SELECT COUNT(*) FROM likes WHERE item_id = ?1) AS likes, (SELECT COUNT(*) FROM replies WHERE item_id = ?1) AS replies'),
+    replies: db.prepare(`${REPLY} WHERE r.item_id = ? ORDER BY r.id LIMIT 200`),
+    reply: db.prepare(`${REPLY} WHERE r.id = ?`),
+    reportedReplies: db.prepare(`${REPLY} WHERE r.reported = 1 ORDER BY r.id LIMIT 100`),
+    repliesBy: db.prepare('SELECT COUNT(*) AS total, SUM(text = ? COLLATE NOCASE) AS same FROM replies WHERE user_id = ?'),
+    addReply: db.prepare('INSERT INTO replies (item_id, user_id, text, at) VALUES (?, ?, ?, ?)'),
+    dropReply: db.prepare('DELETE FROM replies WHERE id = ?'),
+    reportReply: db.prepare('UPDATE replies SET reported = 1 WHERE id = ? AND reported = 0'),
+    keepReply: db.prepare('UPDATE replies SET reported = -1 WHERE id = ?'),
+    likeNews: db.prepare(`SELECT i.id, i.data, i.archived, MAX(l.at) AS at, COUNT(*) - 1 AS others, u.name AS who, NULL AS reply
+      FROM likes l JOIN items i ON i.id = l.item_id JOIN users u ON u.id = l.user_id
+      WHERE i.owner = ? GROUP BY i.id ORDER BY at DESC LIMIT 30`),
+    replyNews: db.prepare(`SELECT i.id, i.data, i.archived, r.at, 0 AS others, u.name AS who, r.text AS reply
+      FROM replies r JOIN items i ON i.id = r.item_id JOIN users u ON u.id = r.user_id
+      WHERE i.owner = ?1 AND r.user_id != ?1 ORDER BY r.at DESC LIMIT 30`),
+    unread: db.prepare(`SELECT
+      (SELECT COUNT(DISTINCT l.item_id) FROM likes l JOIN items i ON i.id = l.item_id WHERE i.owner = ?1 AND l.at > u.read_at) +
+      (SELECT COUNT(*) FROM replies r JOIN items i ON i.id = r.item_id WHERE i.owner = ?1 AND r.user_id != ?1 AND r.at > u.read_at) AS n
+      FROM users u WHERE u.id = ?1`),
+    markRead: db.prepare('UPDATE users SET read_at = ? WHERE id = ?'),
+    readAt: db.prepare('SELECT read_at FROM users WHERE id = ?'),
+    putItem: db.prepare('INSERT INTO items (id, owner, created, data) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data'),
     dropItem: db.prepare('DELETE FROM items WHERE id = ?'),
     report: db.prepare('INSERT INTO reports (item_id, reporter, trusted) VALUES (?, ?, ?) ON CONFLICT DO NOTHING'),
     reports: db.prepare('SELECT item_id AS id, COUNT(*) AS count, SUM(trusted) AS trusted FROM reports WHERE dismissed = 0 GROUP BY item_id ORDER BY count DESC'),
@@ -113,16 +185,63 @@ export function openDb(path: string) {
       q.dropSessions.run(user)
       return true
     },
-    loadItems: () =>
-      (q.items.all() as { id: number; owner: number; data: string; name: string }[]).map(
-        (r): Item => ({ ...(JSON.parse(r.data) as Draft), id: r.id, owner: r.owner, by: r.name }),
-      ),
+    loadItems: () => (q.items.all() as ItemRow[]).map(toItem),
+    lastItemId: () => (q.lastItem.get() as { id: number }).id,
     save(changed: Iterable<Item>, removed: Iterable<number>) {
       db.exec('BEGIN')
-      for (const { id, owner, by: _by, ...draft } of changed) q.putItem.run(id, owner, Date.now(), JSON.stringify(draft))
+      for (const { id, owner, at, by: _by, likes: _likes, replies: _replies, ...draft } of changed) q.putItem.run(id, owner, at, JSON.stringify(draft))
       for (const id of removed) q.dropItem.run(id)
       db.exec('COMMIT')
     },
+    /** Everything someone ever made or said, past days included. */
+    wipe(user: number) {
+      q.dropLikes.run(user)
+      q.dropReplies.run(user)
+      q.dropOwned.run(user)
+    },
+
+    startDay: (day: string, prompt: string) => void q.startDay.run(day, prompt),
+    day: (day: string) => q.day.get(day) as Day | undefined,
+    days: () => q.days.all() as (Day & { count: number })[],
+    archive(items: Item[], day: string) {
+      db.exec('BEGIN')
+      for (const i of items) q.archive.run(day, i.id)
+      db.exec('COMMIT')
+    },
+    archivedItem(id: number) {
+      const row = q.archivedItem.get(id) as (ItemRow & { day: string }) | undefined
+      if (!row) return
+      const { day, ...item } = row
+      return { day, item: toItem(item) }
+    },
+    archivedItems: (day: string) => (q.archived.all(day) as ItemRow[]).map(toItem),
+
+    /** Returns false if nothing changed. */
+    setLike: (item: number, user: number, on: boolean, at: number) => (on ? q.like.run(item, user, at) : q.unlike.run(item, user)).changes === 1,
+    likedBy: (user: number) => (q.liked.all(user) as { id: number }[]).map((r) => r.id),
+    counts: (item: number) => ({ ...(q.counts.get(item) as { likes: number; replies: number }) }),
+    replies: (item: number) => q.replies.all(item) as StoredReply[],
+    reply: (id: number) => q.reply.get(id) as StoredReply | undefined,
+    repliesBy: (user: number, text: string) => q.repliesBy.get(text, user) as { total: number; same: number | null },
+    addReply: (item: number, user: number, text: string, at: number) => void q.addReply.run(item, user, text, at),
+    dropReply: (id: number) => void q.dropReply.run(id),
+    reportReply: (id: number) => void q.reportReply.run(id),
+    keepReply: (id: number) => void q.keepReply.run(id),
+    reportedReplies: () => q.reportedReplies.all() as StoredReply[],
+    unread: (user: number) => (q.unread.get(user) as { n: number }).n,
+    markRead: (user: number, at: number) => void q.markRead.run(at, user),
+    news(user: number): News[] {
+      const { read_at } = q.readAt.get(user) as { read_at: number }
+      type Row = { id: number; data: string; archived: string | null; at: number; others: number; who: string; reply: string | null }
+      return ([...q.likeNews.all(user), ...q.replyNews.all(user)] as Row[])
+        .sort((a, b) => b.at - a.at)
+        .slice(0, 30)
+        .map(({ id, data, archived, ...r }) => {
+          const { kind, text, x, y, w, h } = JSON.parse(data) as Draft & Box
+          return { ...r, item: id, kind, words: text.slice(0, 40), box: { x, y, w, h }, day: archived, fresh: r.at > read_at }
+        })
+    },
+
     userById: (id: number) => q.byId.get(id) as User | undefined,
     /** Returns how many trusted people have now reported it. */
     report(item: number, user: number, trusted: boolean) {

@@ -4,10 +4,12 @@ import { pan, showAll, zoomTo } from './camera.ts'
 import { edit } from './editor.ts'
 import { send } from './net.ts'
 import { canResize, canvas, cornerTabAt, itemAt, redraw, toWorld } from './render.ts'
+import { cellAt } from './plaza.ts'
 import { myCorner, selectedItem, state, type Tool } from './state.ts'
 
 type Gesture =
-  | { do: 'pan' }
+  /** With a game square, for as long as this could still be a tap on it. */
+  | { do: 'pan'; x?: number; y?: number; cell?: { table: number; cell: number } }
   | { do: 'pen' }
   | { do: 'shape'; x: number; y: number }
   | { do: 'claim'; x: number; y: number }
@@ -19,7 +21,7 @@ let lastCursor = 0
 let last = { x: 0, y: 0 }
 const pointers = new Map<number, { x: number; y: number }>()
 
-let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void; openCorner: (id: number) => void; nameCorner: (box: Box) => void; toast: (text: string) => void }
+let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void; openCorner: (id: number) => void; nameCorner: (box: Box) => void; cleanUp: (box: Box) => void; toast: (text: string) => void }
 export const onInput = (h: typeof ui) => void (ui = h)
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
@@ -43,6 +45,9 @@ function claimBox(x1: number, y1: number, x2: number, y2: number): Box {
   const h = clamp(Math.abs(y2 - y1), CORNER.minH, CORNER.maxH)
   return { x: clamp(x2 < x1 ? x1 - w : x1, 0, BOARD.w - w), y: clamp(y2 < y1 ? y1 - h : y1, 0, BOARD.h - h), w, h }
 }
+
+/** Exactly what was dragged over. */
+const dragged = (x1: number, y1: number, x2: number, y2: number): Box => ({ x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) })
 
 export const canDelete = (item: Item) => {
   const corner = myCorner()
@@ -84,6 +89,12 @@ canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return
 
   const { tool } = state
+  const cell = cellAt(x, y)
+  if (cell && tool !== 'corner' && tool !== 'clear') {
+    select(null)
+    gesture = { do: 'pan', x: e.clientX, y: e.clientY, cell }
+    return
+  }
   if (tool === 'select') {
     const tab = cornerTabAt(e.clientX, e.clientY)
     if (tab) return ui.openCorner(tab.id)
@@ -99,9 +110,9 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (!state.me) return ui.askToSignUp()
   if (x < 0 || y < 0 || x > BOARD.w || y > BOARD.h) return
-  if (tool === 'corner') {
+  if (tool === 'corner' || tool === 'clear') {
     gesture = { do: 'claim', x, y }
-    state.claim = claimBox(x, y, x, y)
+    state.claim = (tool === 'corner' ? claimBox : dragged)(x, y, x, y)
     return redraw()
   }
   // Say so before someone spends time on a note that would be refused.
@@ -149,9 +160,11 @@ canvas.addEventListener('pointermove', (e) => {
   if (!gesture) {
     if (state.tool === 'select' && !spaceDown) {
       const sel = selectedItem()
-      canvas.style.cursor = sel && onHandle(sel, x, y) ? 'nwse-resize' : cornerTabAt(e.clientX, e.clientY) || itemAt(x, y) ? 'pointer' : ''
+      canvas.style.cursor = sel && onHandle(sel, x, y) ? 'nwse-resize' : cornerTabAt(e.clientX, e.clientY) || cellAt(x, y) || itemAt(x, y) ? 'pointer' : ''
     }
   } else if (gesture.do === 'pan') {
+    if (gesture.cell && Math.hypot(e.clientX - gesture.x!, e.clientY - gesture.y!) < 6) return
+    gesture.cell = undefined
     canvas.style.cursor = 'grabbing'
     pan(e.clientX - last.x, e.clientY - last.y)
   } else if (gesture.do === 'pen') {
@@ -163,7 +176,7 @@ canvas.addEventListener('pointermove', (e) => {
     }
     redraw()
   } else if (gesture.do === 'claim') {
-    state.claim = claimBox(gesture.x, gesture.y, x, y)
+    state.claim = (state.tool === 'corner' ? claimBox : dragged)(gesture.x, gesture.y, x, y)
     redraw()
   } else if (gesture.do === 'shape') {
     const x2 = clamp(x, Math.max(0, gesture.x - MAX_SIZE), Math.min(BOARD.w, gesture.x + MAX_SIZE))
@@ -238,7 +251,10 @@ function endPointer(e: PointerEvent) {
   gesture = null
   canvas.style.cursor = ''
   if (!g) return
-  if (g.do === 'pen') {
+  if (g.do === 'pan' && g.cell) {
+    if (state.me) send({ t: 'play', ...g.cell })
+    else ui.askToSignUp()
+  } else if (g.do === 'pen') {
     finishStroke()
     const { x, y } = toWorld(e.clientX, e.clientY)
     sendCursor(x, y, true)
@@ -250,7 +266,8 @@ function endPointer(e: PointerEvent) {
       ui.setTool('select')
     }
   } else if (g.do === 'claim') {
-    if (state.claim) ui.nameCorner(state.claim)
+    if (state.claim && state.tool === 'corner') ui.nameCorner(state.claim)
+    else if (state.claim?.w && state.claim.h) ui.cleanUp(state.claim)
   } else if (g.do !== 'pan' && g.moved) {
     remember(g.before)
     sendDrag(g)

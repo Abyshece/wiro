@@ -1,6 +1,6 @@
-import { tilesOf, type Box, type Corner, type Cursor, type Draft, type Item, type Me, type Person } from '../shared/protocol.ts'
+import { tilesOf, type Box, type Corner, type Cursor, type Day, type Draft, type Game, type Item, type Me, type Person } from '../shared/protocol.ts'
 
-export type Tool = 'select' | 'corner' | Draft['kind']
+export type Tool = 'select' | 'corner' | 'clear' | Draft['kind']
 export type RemoteCursor = {
   name: string
   color: string
@@ -24,7 +24,12 @@ export const state = {
   pending: new Map<number, Draft>(),
   cursors: new Map<number, RemoteCursor>(),
   corners: new Map<number, Corner>(),
-  /** The space being marked out for a new corner. */
+  today: { day: '', prompt: '' } as Day,
+  games: new Map<number, Game>(),
+  /** Items this person likes. */
+  liked: new Set<number>(),
+  unread: 0,
+  /** The space being marked out for a new corner, or to clean up. */
   claim: null as Box | null,
   tiles: new Set<number>(),
   tool: 'select' as Tool,

@@ -1,9 +1,14 @@
 import { BOARD, PLAZA, type Box, type Corner, type Draft, type Item } from '../shared/protocol.ts'
+import { trace } from './path.ts'
+import { drawPlaza } from './plaza.ts'
 import { selectedItem, state } from './state.ts'
 import { FONT, LINE, fitSticky, wrap, type Layout } from './text.ts'
 
 export const canvas = document.querySelector<HTMLCanvasElement>('#board')!
-const ctx = canvas.getContext('2d')!
+const main = canvas.getContext('2d')!
+let ctx = main
+/** Pixels per board unit on whatever is being drawn to. */
+let scale = 1
 const ACCENT = '#3F5BF6'
 
 const layouts = new WeakMap<Draft, Layout & { key: string }>()
@@ -35,12 +40,6 @@ function layoutOf(item: Draft) {
     layouts.set(item, l)
   }
   return l
-}
-
-function trace(path: Path2D | CanvasRenderingContext2D, p: number[]) {
-  path.moveTo(p[0], p[1])
-  for (let i = 2; i < p.length - 2; i += 2) path.quadraticCurveTo(p[i], p[i + 1], (p[i] + p[i + 2]) / 2, (p[i + 1] + p[i + 3]) / 2)
-  path.lineTo(p[p.length - 2], p[p.length - 1])
 }
 
 function drawItem(item: Draft) {
@@ -90,15 +89,15 @@ function drawItem(item: Draft) {
     if (kind === 'sticky') {
       ctx.save()
       ctx.shadowColor = 'rgba(27, 29, 41, 0.2)'
-      ctx.shadowBlur = w * 0.06 * state.camera.z * devicePixelRatio
-      ctx.shadowOffsetY = w * 0.025 * state.camera.z * devicePixelRatio
+      ctx.shadowBlur = w * 0.06 * scale
+      ctx.shadowOffsetY = w * 0.025 * scale
       ctx.fillRect(x, y, w, h)
       ctx.restore()
       ctx.fillStyle = '#1B1D29'
     }
     if (item === state.editing) return // the text box is on top of it
     const { size: font, lines } = layoutOf(item)
-    if (font * state.camera.z < 2) return // too small to read, so don't spend time on it
+    if (font * scale < 2) return // too small to read, so don't spend time on it
     const centered = kind === 'sticky'
     ctx.font = `500 ${font}px ${FONT}`
     ctx.textAlign = centered ? 'center' : 'left'
@@ -106,6 +105,14 @@ function drawItem(item: Draft) {
     const top = centered ? y + (h - lines.length * font * LINE) / 2 : y
     lines.forEach((l, i) => ctx.fillText(l.trimEnd(), centered ? x + w / 2 : x, top + (i + 0.5) * font * LINE))
   }
+}
+
+/** Draws items onto another canvas, which already has its transform set to `zoom`. */
+export function drawOnto(target: CanvasRenderingContext2D, zoom: number, list: Draft[]) {
+  ctx = target
+  scale = zoom
+  list.forEach(drawItem)
+  ctx = main
 }
 
 function drawBackground() {
@@ -126,14 +133,6 @@ function drawBackground() {
   for (let gx = Math.max(gap, Math.ceil(view.x / gap) * gap); gx < Math.min(BOARD.w, view.x + view.w); gx += gap)
     for (let gy = Math.max(gap, Math.ceil(view.y / gap) * gap); gy < Math.min(BOARD.h, view.y + view.h); gy += gap)
       ctx.fillRect(gx - r, gy - r, r * 2, r * 2)
-
-  ctx.fillStyle = '#E5E5E8'
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.font = `800 420px ${FONT}`
-  ctx.fillText('wiro', BOARD.w / 2, BOARD.h / 2 - 60)
-  ctx.font = `600 58px ${FONT}`
-  ctx.fillText('One open board for the whole world', BOARD.w / 2, BOARD.h / 2 + 210)
 }
 
 function drawCorners() {
@@ -157,9 +156,10 @@ function drawCorners() {
     outline(PLAZA, '#8F9DF0', true)
   }
   if (state.claim) {
-    ctx.fillStyle = '#fff'
+    const clearing = state.tool === 'clear'
+    ctx.fillStyle = clearing ? '#FCE3E3' : '#fff'
     ctx.fillRect(state.claim.x, state.claim.y, state.claim.w, state.claim.h)
-    outline(state.claim, ACCENT, true)
+    outline(state.claim, clearing ? '#C62A2F' : ACCENT, true)
   }
 }
 
@@ -201,6 +201,44 @@ export const cornerTabAt = (sx: number, sy: number) =>
     const t = tabOf(c)
     return t && sx >= t.x && sx <= t.x + t.w && sy >= t.y && sy <= t.y + t.h
   })
+
+const HEART = new Path2D('M12 20S4 15 4 9.5A4 4 0 0112 8a4 4 0 018 1.5C20 15 12 20 12 20z')
+const BUBBLE = new Path2D('M4 5h16v11.5h-8.5L7 20.5v-4H4z')
+/** Likes and replies, on the lower right corner of whatever got them. */
+function drawCounts() {
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+  ctx.font = `600 12px ${FONT}`
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  for (const item of state.items.values()) {
+    if (!item.likes && !item.replies) continue
+    if (Math.max(item.w, item.h) * state.camera.z < 40 || !overlaps(item, viewBox())) continue
+    const parts = ([[HEART, '#E5484D', item.likes], [BUBBLE, '#5C5F6B', item.replies]] as const).filter((p) => p[2])
+    const widths = parts.map((p) => 20 + ctx.measureText(String(p[2])).width)
+    const w = widths.reduce((a, b) => a + b, 10)
+    const corner = toScreen(item.x + item.w, item.y + item.h)
+    let x = corner.x - w + 8
+    const y = corner.y - 11
+    ctx.fillStyle = '#fff'
+    ctx.strokeStyle = '#D5D7DE'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.roundRect(x, y, w, 22, 11)
+    ctx.fill()
+    ctx.stroke()
+    parts.forEach(([shape, color, n], i) => {
+      ctx.save()
+      ctx.translate(x + 6, y + 4)
+      ctx.scale(14 / 24, 14 / 24)
+      ctx.fillStyle = color
+      ctx.fill(shape)
+      ctx.restore()
+      ctx.fillStyle = '#1C1C1E'
+      ctx.fillText(String(n), x + 22, y + 11.5)
+      x += widths[i]
+    })
+  }
+}
 
 function drawCursors() {
   ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
@@ -255,9 +293,11 @@ function render() {
   const [w, h] = [innerWidth * devicePixelRatio, innerHeight * devicePixelRatio].map(Math.round)
   if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h]
 
+  scale = state.camera.z * devicePixelRatio
   drawBackground()
-  drawCorners()
   const view = viewBox()
+  if (overlaps(PLAZA, view)) drawPlaza(ctx)
+  drawCorners()
   for (const item of state.items.values()) if (overlaps(item, view, item.size)) drawItem(item)
   for (const item of state.pending.values()) drawItem(item)
   for (const c of state.cursors.values()) {
@@ -289,6 +329,7 @@ function render() {
       ctx.stroke()
     }
   }
+  drawCounts()
   drawTabs()
   drawCursors()
 }

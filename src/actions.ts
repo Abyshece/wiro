@@ -48,6 +48,13 @@ export function update(item: Item, patch: Patch) {
   return true
 }
 
+export function like({ id }: Item) {
+  const on = !state.liked.has(id)
+  if (!send({ t: 'like', id, on })) return offline()
+  if (on) state.liked.add(id)
+  else state.liked.delete(id)
+}
+
 export function undo() {
   const last = history.pop()
   if (!last) return

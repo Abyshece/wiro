@@ -4,14 +4,16 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { WebSocket } from 'ws'
-import type { ClientMessage, Draft, Item, ServerMessage } from '../shared/protocol.ts'
+import { BOARD, SQUIGGLES, TABLES, TODAY, tileCount, type Box, type ClientMessage, type Draft, type Item, type News, type Replay, type Reply, type Report, type ServerMessage } from '../shared/protocol.ts'
 import { openDb } from '../server/db.ts'
 import { startServer } from '../server/server.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'wiro-'))
 const dbPath = join(dir, 'test.db')
 let server: Awaited<ReturnType<typeof startServer>>
-before(async () => void (server = await startServer({ port: 0, dbPath })))
+let ahead = 0
+const options = { port: 0, dbPath, now: () => Date.now() + ahead }
+before(async () => void (server = await startServer(options)))
 after(async () => {
   await server.close()
   rmSync(dir, { recursive: true })
@@ -163,7 +165,7 @@ test('the board survives a restart', async () => {
   a.send({ t: 'remove', id: gone.id })
   await a.settle()
   await server.close()
-  server = await startServer({ port: 0, dbPath })
+  server = await startServer(options)
   const b = await join_(cookie)
   assert.equal(b.hello.me?.name, 'Ivy')
   assert.equal(b.first.items.find((i) => i.id === kept.id)?.text, 'still here')
@@ -281,7 +283,7 @@ test('three reports from established accounts hide something until a moderator d
 
   // Still hidden after a restart, until a moderator keeps it.
   await server.close()
-  server = await startServer({ port: 0, dbPath })
+  server = await startServer(options)
   const seen = async () => (await join_('', near)).first.items.some((i) => i.id === item.id)
   assert.equal(await seen(), false)
   assert.equal((await post('/api/reports/keep', { itemId: item.id }, cookies[1])).status, 403)
@@ -290,4 +292,160 @@ test('three reports from established accounts hide something until a moderator d
   await Promise.all(cookies.map(report))
   assert.equal(await seen(), true, 'the same people can’t hide it again')
   assert.ok((await join_()).hello.corners.some((c) => c.name === 'Tea house'), 'corners survive a restart too')
+})
+
+const get = async <T>(path: string, cookie = '') => (await (await fetch(`${base()}/api/${path}`, { headers: { cookie } })).json()) as T
+const promote = async (name: string) => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(dbPath)
+  db.prepare('UPDATE users SET admin = 1 WHERE name = ?').run(name)
+  db.close()
+}
+
+test('likes and replies reach whoever made it', async () => {
+  const [author, fan, other] = await Promise.all(['Quin', 'Rosa', 'Sven'].map(signUp))
+  const a = await join_(author)
+  const item = await put(a, sticky({ text: 'My cat' }))
+  const f = await join_(fan)
+  f.send({ t: 'like', id: item.id, on: true })
+  f.send({ t: 'like', id: item.id, on: true }) // counts once
+  a.send({ t: 'like', id: item.id, on: true }) // your own doesn't count
+  assert.deepEqual((await a.next('patch')).patch, { likes: 1, replies: 0 })
+  assert.equal((await a.next('news')).unread, 1)
+  assert.equal((await post('/api/reply', { id: item.id, text: '   ' }, fan)).status, 400)
+  assert.equal((await post('/api/reply', { id: item.id, text: 'Nice' })).status, 401)
+  await ok(post('/api/reply', { id: item.id, text: 'Nice cat!' }, fan))
+  assert.equal((await a.next('news')).unread, 2)
+  assert.deepEqual((await join_(fan)).hello.liked, [item.id])
+  assert.equal((await join_(author)).hello.unread, 2)
+
+  const news = await get<News[]>('news', author)
+  assert.deepEqual(news.map((n) => [n.who, n.reply, n.words, n.fresh]), [['Rosa', 'Nice cat!', 'My cat', true], ['Rosa', null, 'My cat', true]])
+  assert.equal((await join_(author)).hello.unread, 0)
+
+  // Whoever wrote it or whose drawing it is on can delete it; nobody else.
+  const [reply] = await get<Reply[]>(`replies?id=${item.id}`, author)
+  assert.equal(reply.canDelete, true)
+  assert.equal((await post('/api/reply/delete', { id: reply.id }, other)).status, 403)
+  await ok(post('/api/reply/delete', { id: reply.id }, author))
+  f.send({ t: 'like', id: item.id, on: false })
+  await f.settle()
+  const again = (await join_('')).first.items.find((i) => i.id === item.id)!
+  assert.deepEqual([again.likes, again.replies], [0, 0])
+})
+
+test('noughts and crosses: turns, winning and starting again', async () => {
+  const a = await join_(await signUp('Tia'))
+  const b = await join_(await signUp('Uma'))
+  const c = await join_(await signUp('Vic'))
+  const play = async (who: typeof a, cell: number) => {
+    who.send({ t: 'play', table: 0, cell })
+    return (await c.next('game')).game
+  }
+  assert.equal((await play(a, 0)).cells, 'X        ')
+  a.send({ t: 'play', table: 0, cell: 1 })
+  assert.match((await a.next('notice')).text, /someone else/)
+  await play(b, 3)
+  b.send({ t: 'play', table: 0, cell: 4 })
+  assert.match((await b.next('notice')).text, /Tia’s turn/)
+  c.send({ t: 'play', table: 0, cell: 4 })
+  assert.match((await c.next('notice')).text, /another table/)
+  await play(a, 1)
+  await play(b, 4)
+  assert.deepEqual(await play(a, 2), { table: 0, cells: 'XXXOO    ', players: ['Tia', 'Uma'], winner: 'X' })
+  assert.equal((await play(c, 8)).cells, '        X')
+  a.send({ t: 'add', ref: 1, item: sticky({ x: TABLES[0].x, y: TABLES[0].y }) })
+  assert.match((await a.next('notice')).text, /game tables/)
+})
+
+test('moderators can clear what was just added to an area', async () => {
+  const mod = await signUp('Wen')
+  const a = await join_(await signUp('Xan'))
+  const area = { x: 9000, y: 500, w: 1000, h: 1000 }
+  const old = await put(a, sticky({ x: 9100, y: 600 }))
+  ahead = 20 * 60_000
+  const recent = await put(a, sticky({ x: 9300, y: 600 }))
+  const nearby = await put(a, sticky({ x: 10100, y: 600 }))
+  assert.equal((await post('/api/clear', { ...area, minutes: 10 }, mod)).status, 403)
+  await promote('Wen')
+  assert.deepEqual(await (await post('/api/clear', { ...area, minutes: 10, count: true }, mod)).json(), { count: 1 })
+  assert.deepEqual(await (await post('/api/clear', { ...area, minutes: 10 }, mod)).json(), { count: 1 })
+  const left = (await join_('', area)).first.items.map((i) => i.id)
+  assert.ok(left.includes(old.id) && !left.includes(recent.id))
+  assert.ok((await join_('', { ...area, x: 10050 })).first.items.some((i) => i.id === nearby.id))
+})
+
+test('the prompt area starts fresh each day, and past days can be replayed', async () => {
+  const cookie = await signUp('Yan')
+  const a = await join_(cookie, { x: 4800, y: 3300, w: 2400, h: 1450 })
+  const drawn = await put(a, sticky({ x: TODAY.x + 100, y: TODAY.y + 100, text: 'toast' }))
+  const finished = await put(a, sticky({ ...SQUIGGLES[0], w: 100, h: 100, text: '' }))
+  const beside = await put(a, sticky({ x: TODAY.x + 100, y: TODAY.y + TODAY.h + 10, text: '' }))
+  const { day } = a.hello.today
+  assert.ok((await get<Replay>(`replay?day=${day}`)).items.some((i) => i.id === drawn.id))
+  assert.ok((await get<Replay>(`replay?day=${day}&scope=board`)).items.some((i) => i.id === beside.id))
+
+  // Reported by enough people to be hidden, just before the day is over.
+  const bad = await put(a, sticky({ x: TODAY.x + 500, y: TODAY.y + 100, text: 'bad' }))
+  for (const name of ['Rep1', 'Rep2', 'Rep3']) {
+    const r = await join_(cookieOf(await post('/api/login', { name, password: 'correct horse' })))
+    r.send({ t: 'report', id: bad.id })
+    await r.next('notice')
+  }
+  await a.settle()
+  a.log.length = 0
+
+  ahead += 24 * 60 * 60_000
+  const { today } = await a.next('today')
+  assert.ok(today.day > day)
+  const { ids } = await a.next('removed')
+  assert.ok([drawn, finished, bad].every((i) => ids.includes(i.id)) && !ids.includes(beside.id))
+
+  const past = async () => (await get<Replay>(`replay?day=${day}`)).items.map((i) => i.id)
+  assert.deepEqual(await past(), [drawn.id])
+  assert.deepEqual((await get<{ day: string }[]>('days')).slice(0, 2).map((d) => d.day), [today.day, day])
+
+  // It can still be reviewed, and survives a restart.
+  await server.close()
+  server = await startServer(options)
+  assert.equal((await join_()).hello.today.day, today.day)
+  const mod = cookieOf(await post('/api/login', { name: 'Wen', password: 'correct horse' }))
+  const reports = await get<Report[]>('reports', mod)
+  assert.ok(reports.some((r) => 'item' in r && r.item.id === bad.id && r.day === day && r.hidden))
+  await ok(post('/api/reports/keep', { itemId: bad.id }, mod))
+  assert.deepEqual(await past(), [drawn.id, bad.id])
+  await ok(post('/api/reports/delete', { itemId: bad.id }, mod))
+  await new Promise((r) => setTimeout(r, 1100))
+  assert.deepEqual(await past(), [drawn.id])
+
+  // New things never reuse an archived id, and a ban clears past days too.
+  const b = await join_(cookie)
+  const next = await put(b, sticky())
+  assert.ok(next.id > bad.id)
+  await ok(post('/api/ban', { userId: next.owner }, mod))
+  assert.deepEqual(await past(), [])
+})
+
+test('the board grows downwards as corners fill it', async () => {
+  const path = join(dir, 'crowded.db')
+  const db = openDb(path)
+  const free: Box[] = []
+  for (let y = 0; y + 900 <= 8000; y += 950) for (let x = 0; x + 1200 <= 12000; x += 1200) if (y + 900 < 3300 || y > 4750) free.push({ x, y, w: 1200, h: 900 })
+  for (const [i, box] of free.slice(0, 29).entries()) {
+    const user = db.addUser(`Crowd${i}`, 'x')!
+    db.addCorner({ ...box, owner: user.id, name: `C${i}`, open: true, key: `k${i}` } as never)
+  }
+  db.close()
+  await server.close()
+  server = await startServer({ ...options, dbPath: path })
+  assert.equal(BOARD.h, 8000)
+  const a = await join_(await signUp('Zed'))
+  await ok(post('/api/corner/claim', { ...free[29], name: 'Last', open: true }, a && cookieOf(await post('/api/login', { name: 'Zed', password: 'correct horse' }))))
+  assert.equal((await a.next('grow')).height, 10_000)
+  assert.equal(tileCount(), 120)
+  const low = await put(a, sticky({ x: 300, y: 9500 }))
+  assert.ok((await join_('', { x: 0, y: 9000, w: 900, h: 900 })).first.items.some((i) => i.id === low.id))
+  await server.close()
+  server = await startServer({ ...options, dbPath: path })
+  assert.equal((await join_()).hello.height, 10_000)
 })
