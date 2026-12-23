@@ -34,7 +34,16 @@ export type Me = { id: number; name: string; color: string; admin: boolean }
 /** connection id, name, color, x, y, ink color while drawing (or '') */
 export type Cursor = [number, string, string, number, number, string]
 export type Person = { cid: number; name: string; color: string; x: number; y: number }
-export type Report = { item: Item; count: number }
+
+/** A named area that belongs to someone. `can` says whether the person receiving this may draw in it. */
+export type Corner = Box & { id: number; owner: number; by: string; color: string; name: string; open: boolean; can: boolean }
+export type CornerPerson = { id: number; name: string; blocked: boolean }
+export const CORNER = { minW: 400, minH: 300, maxW: 1200, maxH: 900, maxName: 40 }
+/** The middle of the board, where newcomers arrive. Nobody can claim it. */
+export const PLAZA: Box = { x: 4800, y: 3300, w: 2400, h: 1450 }
+
+/** `hidden` things have been reported often enough to be off the board until a moderator decides. */
+export type Report = { count: number } & ({ item: Item; hidden: boolean } | { corner: Corner })
 
 export type ClientMessage =
   | ({ t: 'view' } & Box)
@@ -45,7 +54,7 @@ export type ClientMessage =
   | { t: 'report'; id: number }
 
 export type ServerMessage =
-  | { t: 'hello'; me: Me | null; cid: number; focus: { x: number; y: number } }
+  | { t: 'hello'; me: Me | null; cid: number; focus: { x: number; y: number }; corners: Corner[] }
   | { t: 'tiles'; tiles: number[]; items: Item[]; cursors: Cursor[] }
   | { t: 'item'; item: Item }
   | { t: 'added'; ref: number; item: Item }
@@ -53,8 +62,12 @@ export type ServerMessage =
   | { t: 'removed'; ids: number[] }
   | { t: 'cursors'; list: Cursor[] }
   | { t: 'left'; cid: number }
+  | { t: 'corner'; corner: Corner }
+  | { t: 'cornerGone'; id: number }
   | { t: 'people'; count: number; list: Person[] }
   | { t: 'notice'; text: string; ref?: number }
+
+export const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 
 // The board is split into tiles. Each browser only hears about the tiles it is looking at.
 const TILE = 1000

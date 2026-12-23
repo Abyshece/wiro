@@ -71,7 +71,8 @@ nav .panel { pointer-events: auto; }
 .context span { padding: 0 6px; }
 .join, .offline { position: fixed; left: 50%; bottom: 12px; translate: -50% 0; padding: 6px 6px 6px 16px; gap: 14px; white-space: nowrap; }
 .offline { bottom: 70px; padding: 10px 16px; }
-.toasts { position: fixed; left: 50%; top: 74px; translate: -50% 0; display: grid; gap: 8px; justify-items: center; width: min(440px, calc(100vw - 24px)); pointer-events: none; }
+.toasts { position: fixed; inset: 74px auto auto 50%; margin: 0; padding: 0; border: 0; background: none; overflow: visible; translate: -50% 0; gap: 8px; justify-items: center; width: min(440px, calc(100vw - 24px)); pointer-events: none; }
+.toasts:popover-open { display: grid; }
 .toast { background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 8px; overflow-wrap: anywhere; }
 
 .editor { position: fixed; left: 0; top: 0; margin: 0; border: 0; outline: 0; background: none; resize: none; overflow: hidden; font-family: inherit; font-weight: 500; transform-origin: 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -92,6 +93,25 @@ dialog h2 { margin: 0 0 4px; font-size: 24px; font-weight: 700; letter-spacing: 
 .reports li p { margin: 2px 0 0; color: var(--soft); overflow-wrap: anywhere; }
 .reports li button { padding: 8px 10px; font-weight: 600; }
 
+dialog.corner { display: grid; gap: 12px; }
+dialog.corner:not([open]) { display: none; }
+.corner form { display: grid; gap: 14px; }
+.corner form > label { display: grid; gap: 5px; font-weight: 600; }
+.corner input:not([type='radio']) { padding: 10px 12px; border: 1px solid #b9bec9; border-radius: 8px; font-size: 16px; font-weight: 500; }
+.corner fieldset { border: 0; margin: 0; padding: 0; display: grid; gap: 2px; }
+.corner legend { font-weight: 600; padding: 0 0 4px; }
+.corner small { color: var(--soft); font-size: 13px; }
+.corner p { margin: 0; }
+.choice { display: flex; align-items: center; gap: 9px; padding: 6px 0; }
+.choice input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+.invite { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 8px; font-weight: 600; border: 1px solid #b9bec9; }
+.invite:hover { background: #f1f2f5; }
+.corner ul { list-style: none; margin: 0; padding: 0; max-height: 180px; overflow: auto; }
+.corner li { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 4px 0; }
+.corner li button { padding: 8px 10px; font-weight: 600; }
+.corner footer { display: flex; justify-content: space-between; flex-wrap: wrap; }
+.options p { grid-column: 1 / -1; width: 200px; margin: 0; padding: 4px; }
+
 @media (max-width: 700px) {
   .name, .count span, .share span, .zooming { display: none; }
   .share { padding: 8px; }
@@ -100,6 +120,8 @@ dialog h2 { margin: 0 0 4px; font-size: 24px; font-weight: 700; letter-spacing: 
   .stack { display: flex; }
   .stack .panel + .panel { display: none; }
   .tools { flex-direction: row; gap: 0; }
+  .stack .icon { width: min(40px, calc((100vw - 32px) / 9)); }
+  .options p { width: auto; }
   .options { display: flex; flex-wrap: wrap; justify-content: center; width: min(360px, calc(100vw - 24px)); }
   .join { bottom: 76px; }
 }

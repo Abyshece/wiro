@@ -5,7 +5,8 @@ One open board for the whole world. Anyone can watch it live. Sign up and you ca
 - Live cursors, and you see lines appear while people are still drawing them
 - Sticky notes, text, pen, rectangles, ellipses, arrows and emoji
 - You can only change or delete what you made yourself
-- Reports, bans that wipe everything the account made, and rate limits
+- **Corners:** claim a spot of your own, and choose whether everyone can draw there or only people you invite. You can delete anything in it and block people from it
+- Reports, bans that wipe everything the account made, and rate limits. Three reports from accounts older than a day hide something until a moderator decides. New accounts can add less on their first day, and the same message can only be posted three times
 - Works with mouse, trackpad and touch
 
 ## Run it
@@ -55,7 +56,7 @@ Your account menu now has **Reports**. Select anything on the board to delete it
 ## How it works
 
 - `shared/protocol.ts`: the messages browsers and the server exchange, and the board's limits
-- `server/`: accounts, the board, and every permission check and limit
+- `server/`: accounts, the board, corners, and every permission check and limit
 - `src/`: the browser app, which draws the board on a canvas
 
 The board is divided into tiles. Each browser only gets updates for the tiles it can see, so traffic depends on how busy your part of the board is, not on how many people are online.

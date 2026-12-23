@@ -8,9 +8,9 @@ import { onInput, select } from './input.ts'
 import { connect } from './net.ts'
 import { onRender, redraw } from './render.ts'
 import { putCursor, putItem, sortItems, state } from './state.ts'
-import { openAuth, placeUi, selectionChanged, setTool, showAccount, showPeople, showStatus, toast } from './ui.ts'
+import { acceptInvite, nameCorner, openAuth, openCorner, placeUi, selectionChanged, setTool, showAccount, showPeople, showStatus, toast } from './ui.ts'
 
-onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup') })
+onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, nameCorner, toast })
 onNotice(toast)
 onRender(() => {
   placeUi()
@@ -21,7 +21,10 @@ function spotInUrl() {
   const m = /^#(\d+),(\d+),(\d+)$/.exec(location.hash)
   return m && ([+m[1], +m[2], Math.min(4, Math.max(0.05, +m[3] / 100))] as const)
 }
+const inviteInUrl = () => /^#corner-(\d+)-([\w-]+)$/.exec(location.hash)
 addEventListener('hashchange', () => {
+  const invite = inviteInUrl()
+  if (invite) return acceptInvite(+invite[1], invite[2])
   const spot = spotInUrl()
   if (spot) flyTo(...spot)
 })
@@ -34,12 +37,15 @@ function receive(m: ServerMessage) {
       state.me = m.me
       state.cid = m.cid
       // Start over: anything could have changed while we were away.
-      for (const known of [state.items, state.cursors, state.pending, state.tiles]) known.clear()
+      for (const known of [state.items, state.cursors, state.pending, state.tiles, state.corners]) known.clear()
+      for (const corner of m.corners) state.corners.set(corner.id, corner)
       if (!state.me) setTool('select')
       showAccount()
       if (!placed) lookAt(...(spotInUrl() ?? ([m.focus.x, m.focus.y, 0.6] as const)))
       placed = true
       syncView()
+      const invite = inviteInUrl()
+      if (invite) acceptInvite(+invite[1], invite[2])
       break
     }
     case 'tiles': {
@@ -72,6 +78,12 @@ function receive(m: ServerMessage) {
       break
     case 'left':
       state.cursors.delete(m.cid)
+      break
+    case 'corner':
+      state.corners.set(m.corner.id, m.corner)
+      break
+    case 'cornerGone':
+      state.corners.delete(m.id)
       break
     case 'people':
       state.online = m.count

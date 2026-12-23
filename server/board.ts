@@ -1,13 +1,20 @@
 import type { WebSocket } from 'ws'
 import {
-  INK_COLORS, TILE_COUNT, BOARD, tilesOf,
-  type ClientMessage, type Cursor, type Draft, type Item, type Me, type Patch, type ServerMessage,
+  INK_COLORS, TILE_COUNT, BOARD, overlaps, tilesOf,
+  type Box, type ClientMessage, type Corner, type Cursor, type Draft, type Item, type Me, type Patch, type Report, type ServerMessage,
 } from '../shared/protocol.ts'
 import type { Db, User } from './db.ts'
 import { limiter } from './auth.ts'
+import { createCorners, type StoredCorner } from './corners.ts'
+import { HttpError } from './errors.ts'
 import { applyPatch, cleanBox, cleanDraft } from './validate.ts'
 
 const MAX_ITEMS_PER_USER = 2000
+const DAY = 86_400_000
+/** Accounts younger than a day are where most spam comes from. */
+const MAX_ITEMS_FIRST_DAY = 300
+const MAX_COPIES = 3
+const REPORTS_TO_HIDE = 3
 const CURSORS_PER_TILE = 60
 const PEOPLE_LISTED = 40
 
@@ -15,6 +22,8 @@ type Client = {
   ws: WebSocket
   cid: number
   me: Me | null
+  /** When the account was made. */
+  since: number
   name: string
   color: string
   tiles: Set<number>
@@ -25,7 +34,9 @@ export const userColor = (id: number) => INK_COLORS[1 + (id % (INK_COLORS.length
 
 export function createBoard(db: Db) {
   const items = new Map<number, Item>()
-  const owned = new Map<number, number>()
+  const owned = new Map<number, Set<Item>>()
+  const hidden = new Set<number>()
+  const corners = createCorners(db)
   const clients = new Set<Client>()
   const tiles = Array.from({ length: TILE_COUNT }, () => ({
     items: new Set<Item>(),
@@ -44,11 +55,13 @@ export function createBoard(db: Db) {
   const mayReport = limiter(0.1, 10)
   const mayTalk = limiter(100, 200)
 
+  const ownedBy = (user: number) => owned.get(user) ?? new Set<Item>()
   function index(item: Item) {
     items.set(item.id, item)
-    owned.set(item.owner, (owned.get(item.owner) ?? 0) + 1)
+    owned.set(item.owner, ownedBy(item.owner).add(item))
     for (const t of tilesOf(item)) tiles[t].items.add(item)
-    focus = { x: item.x + item.w / 2, y: item.y + item.h / 2 }
+    // Newcomers land where things are happening, but not where they aren't allowed to join in.
+    if ([...corners.all.values()].every((c) => c.open || !overlaps(c, item))) focus = { x: item.x + item.w / 2, y: item.y + item.h / 2 }
   }
   for (const item of db.loadItems()) {
     index(item)
@@ -58,6 +71,31 @@ export function createBoard(db: Db) {
   const sendRaw = (c: Client, data: string) => c.ws.readyState === c.ws.OPEN && c.ws.send(data)
   const send = (c: Client, m: ServerMessage) => sendRaw(c, JSON.stringify(m))
   const viewersOf = (list: number[]) => new Set(list.flatMap((t) => [...tiles[t].viewers]))
+  const asCorner = ({ key: _key, people: _people, ...c }: StoredCorner, me: Me | null): Corner => ({
+    ...c, color: userColor(c.owner), can: !!me && corners.mayDraw(corners.all.get(c.id)!, me.id),
+  })
+  const announce = (corner: StoredCorner) => {
+    for (const c of clients) send(c, { t: 'corner', corner: asCorner(corner, c.me) })
+    return corner
+  }
+  function dropCorner(id: number) {
+    corners.drop(id)
+    for (const c of clients) send(c, { t: 'cornerGone', id })
+  }
+
+  function hide(item: Item) {
+    hidden.add(item.id)
+    const on = tilesOf(item)
+    for (const t of on) tiles[t].items.delete(item)
+    for (const c of viewersOf(on)) send(c, { t: 'removed', ids: [item.id] })
+  }
+  function unhide(item: Item) {
+    if (!hidden.delete(item.id)) return
+    const on = tilesOf(item)
+    for (const t of on) tiles[t].items.add(item)
+    for (const c of viewersOf(on)) send(c, { t: 'item', item })
+  }
+
   const asCursor = (c: Client): Cursor => [c.cid, c.name, c.color, c.cursor!.x, c.cursor!.y, c.cursor!.ink]
 
   function setView(c: Client, next: Set<number>) {
@@ -102,7 +140,8 @@ export function createBoard(db: Db) {
       items.delete(item.id)
       dirty.delete(item.id)
       removed.add(item.id)
-      owned.set(item.owner, owned.get(item.owner)! - 1)
+      hidden.delete(item.id)
+      ownedBy(item.owner).delete(item)
       const on = tilesOf(item)
       for (const t of on) tiles[t].items.delete(item)
       for (const c of viewersOf(on)) byViewer.set(c, [...(byViewer.get(c) ?? []), item.id])
@@ -143,10 +182,18 @@ export function createBoard(db: Db) {
     if (m.t === 'add') {
       const refuse = (text: string) => send(c, { t: 'notice', text, ref: Number(m.ref) })
       if (!mayAdd(me.id)) return refuse('That was a lot at once. Wait a few seconds and carry on.')
-      if ((owned.get(me.id) ?? 0) >= MAX_ITEMS_PER_USER)
+      const had = ownedBy(me.id)
+      if (had.size >= MAX_ITEMS_FIRST_DAY && Date.now() - c.since < DAY)
+        return refuse(`New accounts can add ${MAX_ITEMS_FIRST_DAY} things on their first day. You can add more tomorrow.`)
+      if (had.size >= MAX_ITEMS_PER_USER)
         return refuse(`You have ${MAX_ITEMS_PER_USER} things on the board, which is the limit. Delete some to add more.`)
       const draft = cleanDraft(m.item)
       if (!draft) return refuse('That doesn’t fit on the board. Try it further from the edge, or smaller.')
+      const refusing = corners.refusing(draft, me.id)
+      if (refusing) return refuse(`${refusing.by} chooses who can draw in “${refusing.name}”.`)
+      const words = draft.text.trim().toLowerCase()
+      if (words.length >= 8 && [...had].filter((i) => i.text.trim().toLowerCase() === words).length >= MAX_COPIES)
+        return refuse(`You’ve already put that on the board ${MAX_COPIES} times.`)
       const item = add(me, draft)
       send(c, { t: 'added', ref: Number(m.ref), item })
       const data = JSON.stringify({ t: 'item', item } satisfies ServerMessage)
@@ -155,28 +202,31 @@ export function createBoard(db: Db) {
     }
 
     const item = items.get(m.id)
-    if (!item) return
+    if (!item || hidden.has(item.id)) return
     if (m.t === 'report') {
       if (!mayReport(me.id)) return send(c, { t: 'notice', text: 'You’ve sent a lot of reports. Try again in a minute.' })
       flush() // the report row points at the item row
-      db.report(item.id, me.id)
+      if (db.report(item.id, me.id, Date.now() - c.since >= DAY) >= REPORTS_TO_HIDE) hide(item)
       return send(c, { t: 'notice', text: 'Reported. A moderator will look at it.' })
     }
     const mine = item.owner === me.id
     if (m.t === 'remove') {
-      if (mine || me.admin) remove([item])
+      const corner = corners.ownedBy(me.id)
+      if (mine || me.admin || (corner && overlaps(corner, item))) remove([item])
     } else if (m.t === 'update' && mine) {
       const next = mayUpdate(me.id) ? applyPatch(item, m.patch) : null
-      if (next) change(item, next, c)
-      else send(c, { t: 'item', item }) // put the sender's copy back
+      const refusing = next && corners.refusing(next, me.id)
+      if (next && !refusing) return change(item, next, c)
+      send(c, { t: 'item', item }) // put the sender's copy back
+      if (refusing) send(c, { t: 'notice', text: `${refusing.by} chooses who can draw in “${refusing.name}”.` })
     }
   }
 
   function connect(ws: WebSocket, user: User | undefined) {
     const me = user ? { id: user.id, name: user.name, color: userColor(user.id), admin: !!user.admin } : null
-    const c: Client = { ws, cid: nextCid++, me, name: me?.name ?? 'Guest', color: me?.color ?? '#868E96', tiles: new Set(), cursor: null }
+    const c: Client = { ws, cid: nextCid++, me, since: user?.created ?? 0, name: me?.name ?? 'Guest', color: me?.color ?? '#868E96', tiles: new Set(), cursor: null }
     clients.add(c)
-    send(c, { t: 'hello', me, cid: c.cid, focus })
+    send(c, { t: 'hello', me, cid: c.cid, focus, corners: [...corners.all.values()].map((k) => asCorner(k, me)) })
     sendRaw(c, peopleData())
 
     ws.on('message', (data) => {
@@ -198,6 +248,8 @@ export function createBoard(db: Db) {
       for (const v of t.viewers) send(v, { t: 'left', cid: c.cid })
     })
   }
+
+  for (const { id, trusted } of db.reports()) if (trusted >= REPORTS_TO_HIDE) hide(items.get(id)!)
 
   const cursorTimer = setInterval(() => {
     for (const t of tiles) {
@@ -225,11 +277,54 @@ export function createBoard(db: Db) {
 
   return {
     connect,
-    reports: () => db.reports().flatMap(({ id, count }) => (items.has(id) ? [{ item: items.get(id)!, count }] : [])),
+    reports: (): Report[] => [
+      ...db.cornerReports().map(({ id, count }) => ({ corner: asCorner(corners.all.get(id)!, null), count })),
+      ...db.reports().flatMap(({ id, count }) => (items.has(id) ? [{ item: items.get(id)!, count, hidden: hidden.has(id) }] : [])).slice(0, 100),
+    ],
+    /** A moderator decided it can stay. */
+    keep({ itemId, cornerId }: { itemId?: unknown; cornerId?: unknown }) {
+      if (cornerId) return db.dismissCornerReports(Number(cornerId))
+      const item = items.get(Number(itemId))
+      if (!item) return
+      db.dismissReports(item.id)
+      unhide(item)
+    },
+    corner: {
+      mine(user: User) {
+        const { key, people } = corners.mine(user.id)
+        return { key, people: [...people.values()] }
+      },
+      claim(user: User, input: Record<string, unknown>) {
+        const isTaken = (box: Box) => tilesOf(box).flatMap((t) => [...tiles[t].items]).some((i) => i.owner !== user.id && overlaps(i, box))
+        return announce(corners.claim(user, input, isTaken)).id
+      },
+      update: (user: User, input: Record<string, unknown>) => void announce(corners.update(user.id, input)),
+      join: (user: User, id: number, key: unknown) => void announce(corners.join({ id: user.id, name: user.name }, id, key)),
+      /** Also clears away what they put there. */
+      block(user: User, personId: number) {
+        const person = db.userById(personId)
+        if (!person) throw new HttpError(404, 'There’s no such person.')
+        const corner = announce(corners.block(user.id, { id: person.id, name: person.name }))
+        remove([...ownedBy(personId)].filter((i) => overlaps(corner, i)))
+      },
+      forget: (user: User, personId: number) => void announce(corners.forget(user.id, personId)),
+      /** Drawings stay; only the claim goes. */
+      giveUp(user: User, id: number) {
+        const corner = corners.all.get(id)
+        if (!corner || (corner.owner !== user.id && !user.admin)) throw new HttpError(403, 'That isn’t your corner.')
+        dropCorner(id)
+      },
+      report(user: User, id: number) {
+        if (!corners.all.has(id)) throw new HttpError(404, 'That corner is gone.')
+        db.reportCorner(id, user.id)
+      },
+    },
     /** Bans the user, removes everything they made and disconnects them. */
     ban(userId: number) {
       if (!db.ban(userId)) return false
-      remove([...items.values()].filter((i) => i.owner === userId))
+      remove([...ownedBy(userId)])
+      const corner = corners.ownedBy(userId)
+      if (corner) dropCorner(corner.id)
       for (const c of clients)
         if (c.me?.id === userId) {
           c.me = null // messages already on the wire must not count

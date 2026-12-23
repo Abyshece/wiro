@@ -1,4 +1,4 @@
-import { BOARD, type Box, type Draft, type Item } from '../shared/protocol.ts'
+import { BOARD, PLAZA, type Box, type Corner, type Draft, type Item } from '../shared/protocol.ts'
 import { selectedItem, state } from './state.ts'
 import { FONT, LINE, fitSticky, wrap, type Layout } from './text.ts'
 
@@ -136,6 +136,72 @@ function drawBackground() {
   ctx.fillText('One open board for the whole world', BOARD.w / 2, BOARD.h / 2 + 210)
 }
 
+function drawCorners() {
+  const { z } = state.camera
+  const outline = (b: Box, color: string, dashed: boolean) => {
+    ctx.strokeStyle = color
+    ctx.lineWidth = 2 / z
+    ctx.setLineDash(dashed ? [8 / z, 6 / z] : [])
+    ctx.strokeRect(b.x, b.y, b.w, b.h)
+    ctx.setLineDash([])
+  }
+  for (const c of state.corners.values()) {
+    if (!overlaps(c, viewBox())) continue
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(c.x, c.y, c.w, c.h)
+    outline(c, c.color, false)
+  }
+  if (state.tool === 'corner') {
+    ctx.fillStyle = 'rgba(63, 91, 246, 0.07)'
+    ctx.fillRect(PLAZA.x, PLAZA.y, PLAZA.w, PLAZA.h)
+    outline(PLAZA, '#8F9DF0', true)
+  }
+  if (state.claim) {
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(state.claim.x, state.claim.y, state.claim.w, state.claim.h)
+    outline(state.claim, ACCENT, true)
+  }
+}
+
+const TAB = 26
+const tabFont = `600 13px ${FONT}`
+/** Where a corner's name tab is on screen, or null when it's too small to have one. */
+function tabOf(c: Corner) {
+  const room = c.w * state.camera.z
+  if (room < 50) return null
+  ctx.font = tabFont
+  let text = c.open ? c.name : `${c.name} · invite only`
+  if (ctx.measureText(text).width > room - 18) {
+    while (text && ctx.measureText(`${text}…`).width > room - 18) text = [...text].slice(0, -1).join('')
+    text += '…'
+  }
+  const { x, y } = toScreen(c.x, c.y)
+  return { text, x: x - 1, y: y - TAB, w: ctx.measureText(text).width + 18, h: TAB }
+}
+
+function drawTabs() {
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
+  for (const c of state.corners.values()) {
+    const tab = overlaps(c, viewBox(), TAB / state.camera.z) && tabOf(c)
+    if (!tab) continue
+    ctx.fillStyle = c.color
+    ctx.beginPath()
+    ctx.roundRect(tab.x, tab.y, tab.w, tab.h, [6, 6, 0, 0])
+    ctx.fill()
+    ctx.fillStyle = '#fff'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.font = tabFont
+    ctx.fillText(tab.text, tab.x + 9, tab.y + TAB / 2 + 1)
+  }
+}
+
+export const cornerTabAt = (sx: number, sy: number) =>
+  [...state.corners.values()].find((c) => {
+    const t = tabOf(c)
+    return t && sx >= t.x && sx <= t.x + t.w && sy >= t.y && sy <= t.y + t.h
+  })
+
 function drawCursors() {
   ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
   let moving = false
@@ -190,6 +256,7 @@ function render() {
   if (canvas.width !== w || canvas.height !== h) [canvas.width, canvas.height] = [w, h]
 
   drawBackground()
+  drawCorners()
   const view = viewBox()
   for (const item of state.items.values()) if (overlaps(item, view, item.size)) drawItem(item)
   for (const item of state.pending.values()) drawItem(item)
@@ -222,6 +289,7 @@ function render() {
       ctx.stroke()
     }
   }
+  drawTabs()
   drawCursors()
 }
 

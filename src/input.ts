@@ -1,15 +1,16 @@
-import { BOARD, MAX_OPAQUE, MAX_POINTS, MAX_SIZE, type Draft, type Item, type Patch } from '../shared/protocol.ts'
+import { BOARD, CORNER, MAX_OPAQUE, MAX_POINTS, MAX_SIZE, overlaps, type Box, type Draft, type Item, type Patch } from '../shared/protocol.ts'
 import { add, remember, remove, undo, update } from './actions.ts'
 import { pan, showAll, zoomTo } from './camera.ts'
 import { edit } from './editor.ts'
 import { send } from './net.ts'
-import { canResize, canvas, itemAt, redraw, toWorld } from './render.ts'
-import { selectedItem, state, type Tool } from './state.ts'
+import { canResize, canvas, cornerTabAt, itemAt, redraw, toWorld } from './render.ts'
+import { myCorner, selectedItem, state, type Tool } from './state.ts'
 
 type Gesture =
   | { do: 'pan' }
   | { do: 'pen' }
   | { do: 'shape'; x: number; y: number }
+  | { do: 'claim'; x: number; y: number }
   | { do: 'move' | 'resize'; item: Item; before: Item; x: number; y: number; moved: boolean; sent: number }
 
 let gesture: Gesture | null = null
@@ -18,7 +19,7 @@ let lastCursor = 0
 let last = { x: 0, y: 0 }
 const pointers = new Map<number, { x: number; y: number }>()
 
-let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void }
+let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void; openCorner: (id: number) => void; nameCorner: (box: Box) => void; toast: (text: string) => void }
 export const onInput = (h: typeof ui) => void (ui = h)
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
@@ -34,6 +35,19 @@ export function select(id: number | null) {
 const blank = (kind: Draft['kind'], x: number, y: number): Draft => ({
   kind, x, y, w: 0, h: 0, text: '', points: [], size: scaled(state.penSize, 1, 80), color: state.inkColor,
 })
+
+/** The space a drag (or just a click) marks out for a new corner. */
+function claimBox(x1: number, y1: number, x2: number, y2: number): Box {
+  if (Math.hypot(x2 - x1, y2 - y1) * state.camera.z < 6) [x1, y1, x2, y2] = [x1 - 400, y1 - 300, x1 + 400, y1 + 300]
+  const w = clamp(Math.abs(x2 - x1), CORNER.minW, CORNER.maxW)
+  const h = clamp(Math.abs(y2 - y1), CORNER.minH, CORNER.maxH)
+  return { x: clamp(x2 < x1 ? x1 - w : x1, 0, BOARD.w - w), y: clamp(y2 < y1 ? y1 - h : y1, 0, BOARD.h - h), w, h }
+}
+
+export const canDelete = (item: Item) => {
+  const corner = myCorner()
+  return !!state.me && (item.owner === state.me.id || state.me.admin || (!!corner && overlaps(corner, item)))
+}
 
 function sendCursor(x: number, y: number, force = false) {
   const now = performance.now()
@@ -61,6 +75,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (pointers.size === 2) {
     // A second finger means pinch, so drop whatever the first one started.
     state.drawing = null
+    state.claim = null
     gesture = null
     return redraw()
   }
@@ -70,6 +85,8 @@ canvas.addEventListener('pointerdown', (e) => {
 
   const { tool } = state
   if (tool === 'select') {
+    const tab = cornerTabAt(e.clientX, e.clientY)
+    if (tab) return ui.openCorner(tab.id)
     const current = selectedItem()
     if (current && onHandle(current, x, y)) {
       gesture = { do: 'resize', item: current, before: { ...current }, x, y, moved: false, sent: 0 }
@@ -82,6 +99,14 @@ canvas.addEventListener('pointerdown', (e) => {
   }
   if (!state.me) return ui.askToSignUp()
   if (x < 0 || y < 0 || x > BOARD.w || y > BOARD.h) return
+  if (tool === 'corner') {
+    gesture = { do: 'claim', x, y }
+    state.claim = claimBox(x, y, x, y)
+    return redraw()
+  }
+  // Say so before someone spends time on a note that would be refused.
+  const closed = [...state.corners.values()].find((c) => !c.can && overlaps(c, { x, y, w: 0, h: 0 }))
+  if (closed) return ui.toast(`${closed.by} chooses who can draw in “${closed.name}”.`)
 
   if (tool === 'sticky') {
     e.preventDefault()
@@ -124,7 +149,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (!gesture) {
     if (state.tool === 'select' && !spaceDown) {
       const sel = selectedItem()
-      canvas.style.cursor = sel && onHandle(sel, x, y) ? 'nwse-resize' : itemAt(x, y) ? 'pointer' : ''
+      canvas.style.cursor = sel && onHandle(sel, x, y) ? 'nwse-resize' : cornerTabAt(e.clientX, e.clientY) || itemAt(x, y) ? 'pointer' : ''
     }
   } else if (gesture.do === 'pan') {
     canvas.style.cursor = 'grabbing'
@@ -136,6 +161,9 @@ canvas.addEventListener('pointermove', (e) => {
       const w = toWorld(p.clientX, p.clientY)
       addPoint(clamp(w.x, 0, BOARD.w), clamp(w.y, 0, BOARD.h))
     }
+    redraw()
+  } else if (gesture.do === 'claim') {
+    state.claim = claimBox(gesture.x, gesture.y, x, y)
     redraw()
   } else if (gesture.do === 'shape') {
     const x2 = clamp(x, Math.max(0, gesture.x - MAX_SIZE), Math.min(BOARD.w, gesture.x + MAX_SIZE))
@@ -221,6 +249,8 @@ function endPointer(e: PointerEvent) {
       add(d)
       ui.setTool('select')
     }
+  } else if (g.do === 'claim') {
+    if (state.claim) ui.nameCorner(state.claim)
   } else if (g.do !== 'pan' && g.moved) {
     remember(g.before)
     sendDrag(g)
@@ -252,7 +282,7 @@ canvas.addEventListener('wheel', (e) => {
 }, { passive: false })
 
 export const SHORTCUTS: Record<string, Tool> = {
-  v: 'select', n: 'sticky', t: 'text', p: 'pen', r: 'rect', o: 'ellipse', a: 'arrow', e: 'emoji',
+  v: 'select', n: 'sticky', t: 'text', p: 'pen', r: 'rect', o: 'ellipse', a: 'arrow', e: 'emoji', c: 'corner',
 }
 
 addEventListener('keydown', (e) => {
@@ -279,7 +309,7 @@ addEventListener('keydown', (e) => {
   else if (key === 'escape') {
     select(null)
     ui.setTool('select')
-  } else if ((key === 'delete' || key === 'backspace') && sel && sel.owner === state.me?.id) remove(sel)
+  } else if ((key === 'delete' || key === 'backspace') && sel && canDelete(sel)) remove(sel)
   else if (key === 'enter' && sel && e.target === canvas) {
     e.preventDefault()
     editItem(sel)

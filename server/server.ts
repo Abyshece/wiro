@@ -5,6 +5,7 @@ import { WebSocketServer } from 'ws'
 import { checkPassword, hashPassword, hashToken, limiter, newToken } from './auth.ts'
 import { createBoard } from './board.ts'
 import { openDb, type User } from './db.ts'
+import { HttpError } from './errors.ts'
 
 const DIST = join(import.meta.dirname, '../dist')
 const SESSION_DAYS = 30
@@ -26,19 +27,12 @@ type Options = {
   admins?: string[]
 }
 
-class HttpError extends Error {
-  status: number
-  constructor(status: number, message: string) {
-    super(message)
-    this.status = status
-  }
-}
-
 export async function startServer({ port, dbPath, dev, clientIpHeader, admins = [] }: Options) {
   const db = openDb(dbPath)
   for (const name of admins) if (!db.makeAdmin(name)) console.warn(`ADMINS: there is no account called ${name} yet`)
   const board = createBoard(db)
   const maySignUp = limiter(20 / 3600, 20)
+  const mayManage = limiter(0.5, 30)
   const mayLogIn = limiter(10 / 60, 20)
   const sockets = new Map<string, number>()
 
@@ -132,11 +126,31 @@ export async function startServer({ port, dbPath, dev, clientIpHeader, admins = 
       return json(res, 200, { ok: true })
     }
 
-    if (call === 'GET /api/reports' || call === 'POST /api/ban') {
+    if (call === 'GET /api/corner' || call.startsWith('POST /api/corner/')) {
+      const user = userOf(req)
+      if (!user) throw new HttpError(401, 'Sign up first.')
+      if (!mayManage(user.id)) throw new HttpError(429, 'That was a lot at once. Wait a few seconds.')
+      if (req.method === 'GET') return json(res, 200, board.corner.mine(user))
+      const input = await readBody(req)
+      const id = Number(input.id)
+      const action = call.slice('POST /api/corner/'.length)
+      if (action === 'claim') return json(res, 200, { id: board.corner.claim(user, input) })
+      if (action === 'update') board.corner.update(user, input)
+      else if (action === 'join') board.corner.join(user, id, input.key)
+      else if (action === 'block') board.corner.block(user, id)
+      else if (action === 'forget') board.corner.forget(user, id)
+      else if (action === 'give-up') board.corner.giveUp(user, id)
+      else if (action === 'report') board.corner.report(user, id)
+      else throw new HttpError(404, 'Not found.')
+      return json(res, 200, { ok: true })
+    }
+
+    if (['GET /api/reports', 'POST /api/reports/keep', 'POST /api/ban'].includes(call)) {
       if (!userOf(req)?.admin) throw new HttpError(403, 'Moderators only.')
       if (req.method === 'GET') return json(res, 200, board.reports())
-      const { userId } = await readBody(req)
-      if (!board.ban(Number(userId))) throw new HttpError(400, 'That account can’t be banned.')
+      const input = await readBody(req)
+      if (call === 'POST /api/reports/keep') board.keep(input)
+      else if (!board.ban(Number(input.userId))) throw new HttpError(400, 'That account can’t be banned.')
       return json(res, 200, { ok: true })
     }
     throw new HttpError(404, 'Not found.')

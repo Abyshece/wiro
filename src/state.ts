@@ -1,6 +1,6 @@
-import { tilesOf, type Cursor, type Draft, type Item, type Me, type Person } from '../shared/protocol.ts'
+import { tilesOf, type Box, type Corner, type Cursor, type Draft, type Item, type Me, type Person } from '../shared/protocol.ts'
 
-export type Tool = 'select' | Draft['kind']
+export type Tool = 'select' | 'corner' | Draft['kind']
 export type RemoteCursor = {
   name: string
   color: string
@@ -23,6 +23,9 @@ export const state = {
   /** Sent but not yet confirmed by the server. */
   pending: new Map<number, Draft>(),
   cursors: new Map<number, RemoteCursor>(),
+  corners: new Map<number, Corner>(),
+  /** The space being marked out for a new corner. */
+  claim: null as Box | null,
   tiles: new Set<number>(),
   tool: 'select' as Tool,
   stickyColor: '#FFE58A',
@@ -37,6 +40,8 @@ export const state = {
 }
 
 export const selectedItem = () => (state.selected === null ? undefined : state.items.get(state.selected))
+
+export const myCorner = () => [...state.corners.values()].find((c) => c.owner === state.me?.id)
 
 const inView = (tiles: number[]) => tiles.some((t) => state.tiles.has(t))
 

@@ -1,10 +1,10 @@
-import { EMOJI, INK_COLORS, STICKY_COLORS, type Item, type Report } from '../shared/protocol.ts'
+import { CORNER, EMOJI, INK_COLORS, STICKY_COLORS, overlaps, type Box, type Corner, type CornerPerson, type Report } from '../shared/protocol.ts'
 import { remember, remove, undo, update } from './actions.ts'
 import { flyTo, showAll, zoomTo } from './camera.ts'
-import { SHORTCUTS, editItem, select } from './input.ts'
+import { SHORTCUTS, canDelete, editItem, select } from './input.ts'
 import { api, reconnect, send } from './net.ts'
 import { redraw, toScreen } from './render.ts'
-import { selectedItem, state, type Tool } from './state.ts'
+import { myCorner, selectedItem, state, type Tool } from './state.ts'
 
 const ICONS = {
   select: '<path d="M5 3.5l14 7.6-6.2 1.8L9.6 19z"/>',
@@ -15,6 +15,7 @@ const ICONS = {
   ellipse: '<circle cx="12" cy="12" r="8"/>',
   arrow: '<path d="M5 19L19 5M9.5 5H19v9.5"/>',
   emoji: '<circle cx="12" cy="12" r="8.5"/><path d="M8.5 14a4 4 0 007 0M9 9.5v.5M15 9.5v.5"/>',
+  corner: '<path d="M4 9.5h16V20H4zM4 9.5V5h8v4.5"/>',
   undo: '<path d="M8 5L4 9l4 4"/><path d="M4 9h10a5.5 5.5 0 010 11h-3"/>',
   fit: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
   minus: '<path d="M6 12h12"/>',
@@ -26,7 +27,7 @@ const ICONS = {
 }
 const TOOLS: [Tool, string][] = [
   ['select', 'Select and move around'], ['sticky', 'Sticky note'], ['text', 'Text'], ['pen', 'Pen'],
-  ['rect', 'Rectangle'], ['ellipse', 'Ellipse'], ['arrow', 'Arrow'], ['emoji', 'Emoji'],
+  ['rect', 'Rectangle'], ['ellipse', 'Ellipse'], ['arrow', 'Arrow'], ['emoji', 'Emoji'], ['corner', 'Your corner'],
 ]
 
 type Props = { class?: string; label?: string; click?: () => void; [attr: string]: unknown }
@@ -54,11 +55,14 @@ const swatches = (colors: string[], current: string, pick: (c: string) => void) 
 const avatar = (name: string, color: string) => colored(h('span', { class: 'avatar' }, [...name][0].toUpperCase()), color)
 
 // Notices
-const toasts = h('div', { class: 'toasts', role: 'status' })
+const toasts = h('div', { class: 'toasts', role: 'status', popover: 'manual' })
 export function toast(text: string) {
   if ([...toasts.children].some((t) => t.textContent === text)) return
   const el = h('div', { class: 'toast' }, text)
   toasts.append(el)
+  // Reopening puts it above any dialog that has opened since.
+  if (toasts.matches(':popover-open')) toasts.hidePopover()
+  toasts.showPopover()
   setTimeout(() => el.remove(), 4000)
 }
 
@@ -75,7 +79,15 @@ for (const [tool, name] of TOOLS) {
 
 export function setTool(tool: Tool) {
   if (tool !== 'select' && !state.me) return openAuth('signup')
+  if (tool === 'corner') {
+    const mine = myCorner()
+    if (mine) return showCorner(mine), void openCorner(mine.id)
+    // Far enough out to see past the shared middle.
+    if (state.camera.z > 0.25) zoomTo(0.25)
+  }
   state.tool = tool
+  state.claim = null
+  redraw()
   if (tool !== 'select') select(null)
   document.body.dataset.tool = tool
   showOptions()
@@ -86,6 +98,7 @@ function showOptions() {
   for (const [t, b] of toolButtons) b.setAttribute('aria-pressed', String(t === tool))
   options.hidden = tool === 'select'
   if (tool === 'select') return
+  if (tool === 'corner') return options.replaceChildren(h('p', {}, 'Click or drag on an empty spot to make it your corner. The blue area is shared by everyone.'))
   if (tool === 'emoji')
     return options.replaceChildren(
       ...EMOJI.map((e) => h('button', { class: 'emoji', label: e, 'aria-pressed': e === state.emoji, click: () => ((state.emoji = e), showOptions()) }, e)),
@@ -151,14 +164,14 @@ export function showAccount() {
 
 // Sign up and log in
 const authDialog = h('dialog', { class: 'auth', 'aria-labelledby': 'auth-title' })
-export function openAuth(mode: 'signup' | 'login') {
+export function openAuth(mode: 'signup' | 'login', title = mode === 'signup' ? 'Join the board' : 'Welcome back') {
   const joining = mode === 'signup'
   const name = h('input', { name: 'name', autocomplete: 'username', required: '', maxlength: 20, autocapitalize: 'off', spellcheck: 'false' })
   const password = h('input', { name: 'password', type: 'password', autocomplete: joining ? 'new-password' : 'current-password', required: '', minlength: joining ? 8 : 1, maxlength: 200 })
   const error = h('p', { class: 'error', role: 'alert' })
   const submit = h('button', { class: 'primary' }, joining ? 'Sign up' : 'Log in')
   const form = h('form', {},
-    h('h2', { id: 'auth-title' }, joining ? 'Join the board' : 'Welcome back'),
+    h('h2', { id: 'auth-title' }, title),
     h('label', {}, 'Name', name, ...(joining ? [h('small', {}, 'Everyone sees this next to your cursor.')] : [])),
     h('label', {}, 'Password', password, ...(joining ? [h('small', {}, 'At least 8 characters. There’s no reset yet, so keep it safe.')] : [])),
     error,
@@ -183,6 +196,109 @@ export function openAuth(mode: 'signup' | 'login') {
   name.focus()
 }
 
+// Corners
+const cornerDialog = h('dialog', { class: 'corner', 'aria-labelledby': 'corner-title' })
+cornerDialog.addEventListener('close', () => {
+  state.claim = null
+  redraw()
+})
+function showCornerDialog(...children: Node[]) {
+  cornerDialog.replaceChildren(...children)
+  if (!cornerDialog.open) cornerDialog.showModal()
+}
+const attempt = (work: Promise<unknown>, done: () => void) => work.then(done, (e) => toast(e.message))
+const showCorner = (c: Box) => flyTo(c.x + c.w / 2, c.y + c.h / 2, Math.min(1, (innerWidth - 160) / c.w, (innerHeight - 220) / c.h))
+export const cornerLink = (id: number, key: string) => `${location.origin}/#corner-${id}-${key}`
+
+function cornerForm(title: string, button: string, now: { name: string; open: boolean }, save: (v: { name: string; open: boolean }) => Promise<unknown>) {
+  const name = h('input', { id: 'corner-name', required: '', maxlength: CORNER.maxName, value: now.name, placeholder: 'Tea house', autocomplete: 'off' })
+  const choice = (value: string, text: string) => h('label', { class: 'choice' }, h('input', { type: 'radio', name: 'who', value, ...((value === 'open') === now.open ? { checked: '' } : {}) }), text)
+  const error = h('p', { class: 'error', role: 'alert' })
+  const submit = h('button', { class: 'primary' }, button)
+  const form = h('form', {},
+    h('h2', { id: 'corner-title' }, title),
+    h('label', {}, 'Name', name),
+    h('fieldset', {}, h('legend', {}, 'Who can draw here?'), choice('open', 'Everyone'), choice('invited', 'Only people I invite'), h('small', {}, 'Everyone can look either way.')),
+    error,
+    submit,
+  )
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault()
+    submit.disabled = true
+    error.textContent = ''
+    try {
+      await save({ name: name.value, open: new FormData(form).get('who') === 'open' })
+    } catch (err) {
+      error.textContent = (err as Error).message
+    }
+    submit.disabled = false
+  })
+  return form
+}
+
+export function nameCorner(box: Box) {
+  showCornerDialog(
+    cornerForm('Make this your corner', 'Create corner', { name: '', open: true }, async (v) => {
+      const { id } = await api<{ id: number }>('corner/claim', { ...box, ...v })
+      setTool('select')
+      showCorner(box)
+      openCorner(id)
+    }),
+    h('button', { class: 'plain', click: () => cornerDialog.close() }, 'Pick another spot'),
+  )
+}
+
+export async function openCorner(id: number) {
+  const corner = state.corners.get(id)
+  if (!corner) return
+  if (corner.owner !== state.me?.id) return showSomeonesCorner(corner)
+  let details: { key: string; people: CornerPerson[] }
+  try {
+    details = await api('corner')
+  } catch (e) {
+    return toast((e as Error).message)
+  }
+  const { key, people } = details
+  const invite = () => navigator.clipboard.writeText(cornerLink(id, key)).then(() => toast('Invite link copied. Anyone who opens it can draw here.'), () => toast(cornerLink(id, key)))
+  const giveUp = h('button', { class: 'danger', click: () => {
+    if (giveUp.dataset.sure) return void attempt(api('corner/give-up', { id }), () => cornerDialog.close())
+    giveUp.dataset.sure = 'yes'
+    giveUp.textContent = 'Yes, give it up. The drawings stay.'
+  } }, 'Give up this corner')
+  showCornerDialog(
+    cornerForm('Your corner', 'Save', corner, async (v) => {
+      await api('corner/update', v)
+      cornerDialog.close()
+    }),
+    h('button', { class: 'invite', click: invite }, icon('link'), 'Copy invite link'),
+    ...(people.length ? [h('ul', {}, ...people.map((p) => h('li', {}, h('div', {}, p.name, ...(p.blocked ? [h('small', {}, ' blocked')] : [])), h('button', { click: () => attempt(api('corner/forget', { id: p.id }), () => openCorner(id)) }, p.blocked ? 'Unblock' : 'Remove'))))] : []),
+    h('footer', {}, giveUp, h('button', { class: 'plain', click: () => cornerDialog.close() }, 'Close')),
+  )
+}
+
+function showSomeonesCorner(c: Corner) {
+  showCornerDialog(
+    h('h2', { id: 'corner-title' }, c.name),
+    h('p', {}, `${c.by}’s corner. ${c.open ? 'Everyone can draw here.' : c.can ? 'You’re invited to draw here.' : 'Only people they invite can draw here.'}`),
+    h('button', { class: 'primary', click: () => (cornerDialog.close(), showCorner(c)) }, 'Take a look'),
+    h('footer', {},
+      h('button', { class: 'plain', click: () => (state.me ? void attempt(api('corner/report', { id: c.id }), () => (cornerDialog.close(), toast('Reported. A moderator will look at it.'))) : (cornerDialog.close(), openAuth('signup'))) }, 'Report'),
+      ...(state.me?.admin ? [h('button', { class: 'danger', click: () => attempt(api('corner/give-up', { id: c.id }), () => cornerDialog.close()) }, 'Remove corner')] : []),
+      h('button', { class: 'plain', click: () => cornerDialog.close() }, 'Close'),
+    ),
+  )
+}
+
+/** Follows an invite link. Someone without an account signs up first. */
+export function acceptInvite(id: number, key: string) {
+  const corner = state.corners.get(id)
+  if (!corner) return toast('That corner is gone.')
+  showCorner(corner)
+  if (!state.me) return openAuth('signup', `${corner.by} invited you to “${corner.name}”`)
+  history.replaceState(null, '', '/')
+  if (corner.owner !== state.me.id) attempt(api('corner/join', { id, key }), () => toast(`You can draw in “${corner.name}” now.`))
+}
+
 // Moderation
 const reportsDialog = h('dialog', { class: 'reports', 'aria-label': 'Reports' })
 async function openReports() {
@@ -192,12 +308,16 @@ async function openReports() {
   } catch (e) {
     return toast((e as Error).message)
   }
-  const row = ({ item, count }: Report) => {
+  const row = (r: Report) => {
+    const it = 'item' in r ? r.item : r.corner
+    const what = 'item' in r ? r.item.kind : 'corner'
+    const drop = () => ('item' in r ? void send({ t: 'remove', id: it.id }) : void attempt(api('corner/give-up', { id: it.id }), () => {}))
     const el = h('li', {},
-      h('div', {}, h('b', {}, item.by), ` · ${item.kind} · ${count} ${count === 1 ? 'report' : 'reports'}`, h('p', {}, item.text)),
-      h('button', { click: () => (reportsDialog.close(), flyTo(item.x + item.w / 2, item.y + item.h / 2)) }, 'Look'),
-      h('button', { click: () => (send({ t: 'remove', id: item.id }), el.remove()) }, 'Delete'),
-      h('button', { class: 'danger', click: () => ban(item) }, 'Ban'),
+      h('div', {}, h('b', {}, it.by), ` · ${what} · ${r.count} ${r.count === 1 ? 'report' : 'reports'}${'hidden' in r && r.hidden ? ' · hidden for now' : ''}`, h('p', {}, 'item' in r ? r.item.text : r.corner.name)),
+      h('button', { click: () => (reportsDialog.close(), flyTo(it.x + it.w / 2, it.y + it.h / 2)) }, 'Look'),
+      h('button', { click: () => attempt(api('reports/keep', 'item' in r ? { itemId: it.id } : { cornerId: it.id }), () => el.remove()) }, 'Keep'),
+      h('button', { click: () => (drop(), el.remove()) }, 'Delete'),
+      h('button', { class: 'danger', click: () => ban(it) }, 'Ban'),
     )
     return el
   }
@@ -208,7 +328,7 @@ async function openReports() {
   )
   if (!reportsDialog.open) reportsDialog.showModal()
 }
-async function ban(item: Item) {
+async function ban(item: { by: string; owner: number }) {
   if (!confirm(`Ban ${item.by} and delete everything they’ve made? This can’t be undone.`)) return
   try {
     await api('ban', { userId: item.owner })
@@ -237,8 +357,11 @@ export function selectionChanged() {
   }
   if (mine && (item.kind === 'sticky' || item.kind === 'text')) parts.push(iconButton('edit', 'Edit text (Enter)', () => editItem(item)))
   if (!mine) parts.push(h('span', {}, `by ${item.by}`))
-  if (mine || state.me?.admin) parts.push(iconButton('trash', 'Delete', () => remove(item)))
+  if (canDelete(item)) parts.push(iconButton('trash', 'Delete', () => remove(item)))
   if (!mine) parts.push(iconButton('flag', 'Report', () => (state.me ? void send({ t: 'report', id: item.id }) : openAuth('signup'))))
+  const corner = myCorner()
+  if (!mine && corner && overlaps(corner, item))
+    parts.push(h('button', { class: 'danger', label: `Block ${item.by} from your corner and clear what they put there`, click: () => attempt(api('corner/block', { id: item.owner }), () => toast(`${item.by} can’t draw in your corner any more.`)) }, 'Block'))
   if (!mine && state.me?.admin) parts.push(h('button', { class: 'danger', click: () => ban(item) }, 'Ban'))
   context.replaceChildren(...parts)
 }
@@ -274,7 +397,7 @@ document.querySelector('#ui')!.append(
     zoomLabel,
     iconButton('plus', 'Zoom in', () => zoomTo(state.camera.z * 1.25)),
   ),
-  context, joinBar, offline, peopleList, accountMenu, authDialog, reportsDialog, toasts,
+  context, joinBar, offline, peopleList, accountMenu, authDialog, reportsDialog, cornerDialog, toasts,
 )
 setTool('select')
 showAccount()
