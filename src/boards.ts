@@ -4,6 +4,7 @@ import { authDialog, openAuth } from './auth.ts'
 import { PAGE, flyTo, showBox, spotFor } from './camera.ts'
 import { attempt, colored, h, logo, pageLinks, toast } from './dom.ts'
 import { api } from './net.ts'
+import { closeThread } from './replies.ts'
 import { state } from './state.ts'
 
 // Which board you're on. The address says so, like #startups, and maybe a spot or an invitation after it.
@@ -21,6 +22,7 @@ export function placeInUrl() {
 /** Goes to something that may be on another board, close up. */
 export function visit(board: string, b: Box, isCorner = false) {
   const [x, y, z] = spotFor(b, isCorner ? 1.05 : 1.7)
+  closeThread()
   state.found = { x: b.x, y: b.y, w: b.w, h: b.h, from: performance.now() }
   if (board === state.board) flyTo(x, y, z)
   else location.hash = `${board}/${Math.round(x)},${Math.round(y)},${Math.round(z * 100)}`

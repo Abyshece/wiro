@@ -8,6 +8,11 @@ import { FONT, LINE, fitSticky, wrap, type Layout } from './text.ts'
 export const canvas = document.querySelector<HTMLCanvasElement>('#board')!
 const main = canvas.getContext('2d')!
 let ctx = main
+// While someone reads comments, the board is blurred and the item they're about is drawn again, sharp, on top.
+const veil = Object.assign(document.createElement('div'), { className: 'veil' })
+const sharp = Object.assign(document.createElement('canvas'), { className: 'sharp' })
+const sharpCtx = sharp.getContext('2d')!
+canvas.after(veil, sharp)
 /** Pixels per board unit on whatever is being drawn to. */
 let scale = 1
 const ACCENT = '#3F5BF6'
@@ -218,12 +223,13 @@ function drawFound() {
 }
 
 /** Likes and comments, on the lower right corner of whatever got them. */
-function drawCounts() {
+function drawCounts(items: Iterable<Item>) {
   ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
   ctx.font = `600 12px ${FONT}`
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
-  for (const item of state.items.values()) {
+  for (const item of items) {
+    if (item.id === state.reading && ctx === main) continue
     const replies = item.kind === 'question' ? 0 : item.replies // questions show their own
     if (!item.likes && !replies) continue
     if (Math.max(item.w, item.h) * state.camera.z < 40 || !overlaps(item, viewBox())) continue
@@ -312,7 +318,7 @@ function render() {
   const view = viewBox()
   if (state.today.day && overlaps(PLAZA, view)) drawPlaza(ctx)
   drawCorners()
-  for (const item of state.items.values()) if (overlaps(item, view, item.size)) drawItem(item)
+  for (const item of state.items.values()) if (item.id !== state.reading && overlaps(item, view, item.size)) drawItem(item)
   for (const item of state.pending.values()) drawItem(item)
   for (const c of state.cursors.values()) {
     if (c.trail.length < 4) continue
@@ -329,7 +335,7 @@ function render() {
   if (state.editing && !('id' in state.editing)) drawItem(state.editing)
 
   const sel = selectedItem()
-  if (sel) {
+  if (sel && sel.id !== state.reading) {
     const { z } = state.camera
     const pad = (sel.points.length ? sel.size / 2 : 0) + 4 / z
     ctx.strokeStyle = sel.owner === state.me?.id ? ACCENT : '#868E96'
@@ -344,9 +350,26 @@ function render() {
     }
   }
   drawFound()
-  drawCounts()
+  drawCounts(state.items.values())
   drawTabs()
   drawCursors()
+  drawSharp()
+}
+
+function drawSharp() {
+  const item = state.reading === null ? undefined : state.items.get(state.reading)
+  veil.classList.toggle('on', item ? overlaps(item, viewBox()) : state.reading !== null)
+  sharp.hidden = !item
+  if (!item) return
+  if (sharp.width !== canvas.width || sharp.height !== canvas.height) [sharp.width, sharp.height] = [canvas.width, canvas.height]
+  const { x, y, z } = state.camera
+  ctx = sharpCtx
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.clearRect(0, 0, sharp.width, sharp.height)
+  ctx.setTransform(z * devicePixelRatio, 0, 0, z * devicePixelRatio, -x * z * devicePixelRatio, -y * z * devicePixelRatio)
+  drawItem(item)
+  drawCounts([item])
+  ctx = main
 }
 
 /** The topmost item under a point. Outlined shapes only count on their line, so things inside stay reachable. */

@@ -48,6 +48,7 @@ export function setTool(tool: Tool) {
     enterCorner(mine)
     return void openCorner(mine.id)
   }
+  if (tool !== 'select') closeThread()
   if (isShape(tool)) shape = tool
   state.tool = tool
   state.claim = null

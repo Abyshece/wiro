@@ -35,6 +35,8 @@ export const state = {
   unread: 0,
   /** The area being marked out to clean up. */
   claim: null as Box | null,
+  /** The item whose comments are being read. The rest of the board is blurred. */
+  reading: null as number | null,
   /** What someone was just taken to, outlined for a moment so they see it at once. */
   found: null as (Box & { from: number }) | null,
   tiles: new Set<number>(),

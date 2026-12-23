@@ -22,6 +22,8 @@ let spaceDown = false
 /** When the last tap was, to tell two quick ones from two separate ones. */
 let lastTap = 0
 const DOUBLE = 350
+/** When a click on the blurred board closed the comments. Its second click shouldn't like what was behind it. */
+let closedAt = -Infinity
 let lastCursor = 0
 let last = { x: 0, y: 0 }
 const pointers = new Map<number, { x: number; y: number }>()
@@ -84,6 +86,13 @@ canvas.addEventListener('pointerdown', (e) => {
   const { x, y } = toWorld(e.clientX, e.clientY)
   if (e.button === 1 || spaceDown) return void (gesture = { do: 'pan', x: e.clientX, y: e.clientY })
   if (e.button !== 0) return
+  if (state.reading !== null) {
+    const read = state.items.get(state.reading)
+    if (!read || x < read.x || y < read.y || x > read.x + read.w || y > read.y + read.h) {
+      closedAt = performance.now()
+      return ui.closeThread()
+    }
+  }
 
   const { tool } = state
   const cell = cellAt(x, y)
@@ -287,6 +296,7 @@ let touched = { x: 0, y: 0, at: 0 }
 
 /** Likes what's there. Returns someone's own thing instead, as that can't be liked. */
 function likeAt({ clientX, clientY }: { clientX: number; clientY: number }) {
+  if (performance.now() - closedAt < 2 * DOUBLE) return
   const { x, y } = toWorld(clientX, clientY)
   const hit = cellAt(x, y) ? undefined : itemAt(x, y)
   if (!hit || partAt(hit, x, y) !== undefined) return

@@ -6,7 +6,7 @@ import { visit } from './boards.ts'
 import { ago, attempt, h, icon, iconButton, toast } from './dom.ts'
 import { api } from './net.ts'
 import { openReplay } from './replay.ts'
-import { toScreen } from './render.ts'
+import { redraw, toScreen } from './render.ts'
 import { openReport } from './report.ts'
 import { state } from './state.ts'
 
@@ -25,7 +25,18 @@ export const isShown = (id: number) => shown?.id === id
 export function closeThread() {
   shown = null
   thread.hidden = true
+  state.reading = null
+  redraw()
 }
+/** Blurs everything else, for someone who chose to read or write rather than just picked the item. */
+function read() {
+  state.reading = shown?.id ?? null
+  state.found = null // its outline would show through as a glow
+  redraw()
+}
+thread.addEventListener('focusin', (e) => {
+  if (e.target instanceof HTMLInputElement) read()
+})
 thread.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeThread()
 })
@@ -51,6 +62,8 @@ export function openThread(item: Subject, write: boolean) {
     state.me ? form : h('button', { class: 'primary', click: () => openAuth('signup') }, asked ? 'Sign up to answer' : 'Sign up to comment'),
   )
   thread.hidden = false
+  state.reading = null
+  if (write) read()
   placeThread()
   if (write && state.me) text.focus({ preventScroll: true })
   load(item.id).then(() => write && isPhone() && keepInView(item))
@@ -59,7 +72,7 @@ export function openThread(item: Subject, write: boolean) {
 /** Moves the board up on phones if the comments cover what they're about. */
 function keepInView(item: Subject) {
   const { z } = state.camera
-  const [top, bottom] = [185, thread.getBoundingClientRect().top - 14]
+  const [top, bottom] = [185, thread.getBoundingClientRect().top - 24]
   const [x, y] = [item.x + item.w / 2, item.y + item.h / 2]
   if (toScreen(x, item.y + item.h).y > bottom) flyTo(x, y + (innerHeight / 2 - (top + bottom) / 2) / z, z)
 }

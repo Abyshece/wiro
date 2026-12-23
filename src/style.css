@@ -11,8 +11,15 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
+html { background: #f2f2f2; }
 html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; }
 #board { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; outline: none; }
+/* What's behind open comments. The tint is the last color: for a white one, try rgb(255 255 255 / 0.4). */
+#board { transition: filter 0.18s; }
+#board:has(+ .veil.on) { filter: blur(7px); }
+.veil { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.18s; background: rgb(27 29 41 / 0.28); }
+.veil.on { opacity: 1; }
+.sharp { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 body:not([data-tool='select']) #board { cursor: crosshair; }
 body[data-tool='text'] #board { cursor: text; }
 
