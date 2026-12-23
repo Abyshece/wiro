@@ -1,9 +1,10 @@
 import { MAX_REPLY, type Box, type Item, type Kind, type News, type Reply } from '../shared/protocol.ts'
 import { openAuth } from './auth.ts'
 import { boardOf } from '../shared/boards.ts'
-import { flyTo } from './camera.ts'
+import { flyTo, showBeside } from './camera.ts'
 import { visit } from './boards.ts'
 import { ago, attempt, h, icon, iconButton, toast } from './dom.ts'
+import { DOUBLE } from './input.ts'
 import { api } from './net.ts'
 import { openReplay } from './replay.ts'
 import { redraw, toScreen } from './render.ts'
@@ -28,22 +29,23 @@ export function closeThread() {
   state.reading = null
   redraw()
 }
-/** Blurs everything else, for someone who chose to read or write rather than just picked the item. */
-function read() {
-  state.reading = shown?.id ?? null
-  state.found = null // its outline would show through as a glow
-  redraw()
-}
-thread.addEventListener('focusin', (e) => {
-  if (e.target instanceof HTMLInputElement) read()
-})
 thread.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closeThread()
 })
 
-/** `write` puts the cursor in the text field, for someone who asked to comment. */
+/** After a click on something with comments. Phones wait, in case it's the first half of a double tap. */
+export function showComments(item: Item) {
+  if (!isPhone()) return openThread(item, false)
+  setTimeout(() => state.selected === item.id && openThread(item, false), DOUBLE)
+}
+
+/** Shows the comments and blurs everything else. `write` puts the cursor in the text field, for someone who asked to comment. */
 export function openThread(item: Subject, write: boolean) {
-  shown = item
+  if (isShown(item.id)) {
+    if (write) thread.querySelector('input')?.focus({ preventScroll: true })
+    return
+  }
+  shown = state.items.get(item.id) ?? item
   const asked = item.kind === 'question'
   const text = h('input', { 'aria-label': asked ? 'Your answer' : 'Your comment', placeholder: asked ? 'What do you think?' : 'Say something nice', required: '', maxlength: MAX_REPLY, autocomplete: 'off' })
   const submit = h('button', { class: 'primary' }, asked ? 'Answer' : 'Send')
@@ -62,11 +64,13 @@ export function openThread(item: Subject, write: boolean) {
     state.me ? form : h('button', { class: 'primary', click: () => openAuth('signup') }, asked ? 'Sign up to answer' : 'Sign up to comment'),
   )
   thread.hidden = false
-  state.reading = null
-  if (write) read()
+  state.reading = item.id
+  state.found = null // its outline would show through as a glow
+  redraw()
+  if (!isPhone() && !sideFor(shown)) showBeside(shown, WIDTH + 14)
   placeThread()
   if (write && state.me) text.focus({ preventScroll: true })
-  load(item.id).then(() => write && isPhone() && keepInView(item))
+  load(item.id).then(() => isPhone() && isShown(item.id) && keepInView(item))
 }
 
 /** Moves the board up on phones if the comments cover what they're about. */
@@ -77,16 +81,21 @@ function keepInView(item: Subject) {
   if (toScreen(x, item.y + item.h).y > bottom) flyTo(x, y + (innerHeight / 2 - (top + bottom) / 2) / z, z)
 }
 
+/** Where the comments fit beside an item, in pixels from the left. */
+function sideFor(b: Box) {
+  const [left, right] = [toScreen(b.x, 0).x - 14 - WIDTH, toScreen(b.x + b.w, 0).x + 14]
+  return right + WIDTH < innerWidth - state.covered ? right : left > 70 ? left : undefined
+}
+
 /** Keeps the comments next to their item, on whichever side has room. On phones they sit above the tools. */
 export function placeThread() {
   if (!shown) return
   const item = state.items.get(shown.id) ?? shown
   const from = toScreen(item.x, item.y)
   const to = toScreen(item.x + item.w, item.y + item.h)
-  const edge = innerWidth - state.covered
   thread.classList.toggle('away', to.x < 0 || to.y < 0 || from.x > innerWidth || from.y > innerHeight)
   if (isPhone()) return void (thread.style.transform = '')
-  const x = to.x + 14 + WIDTH < edge ? to.x + 14 : from.x - 14 - WIDTH > 70 ? from.x - 14 - WIDTH : edge - WIDTH - 14
+  const x = sideFor(item) ?? innerWidth - state.covered - WIDTH - 14
   const y = Math.max(120, Math.min(from.y, innerHeight - thread.offsetHeight - 16))
   thread.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`
 }

@@ -14,10 +14,10 @@ import { openAsk } from './ask.ts'
 import { boardsDialog, openBoards, placeInUrl } from './boards.ts'
 import { postChanged, postsChanged, showPosts } from './posts.ts'
 import { showToday } from './today.ts'
-import { closeThread, isShown, openThread, placeThread, repliesChanged } from './replies.ts'
+import { closeThread, isShown, openThread, placeThread, repliesChanged, showComments } from './replies.ts'
 import { acceptInvite, cleanUp, openCorner, placeUi, selectionChanged, setTool, showAccount, showBoard, showMembership, showPeople, showStatus, showUnread } from './ui.ts'
 
-onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, cleanUp, openAsk, openThread, closeThread, toast })
+onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, cleanUp, openAsk, openThread, showComments, closeThread, toast })
 onNotice(toast)
 onRender(() => {
   placeUi()

@@ -6,7 +6,7 @@ import { enterCorner, flyTo, showAll, showBox, zoomTo } from './camera.ts'
 import { attempt, avatar, h, icon, iconButton, swatches, toast, toasts } from './dom.ts'
 import { SHORTCUTS, canDelete, editItem, select } from './input.ts'
 import { api, reconnect, send } from './net.ts'
-import { closeThread, isPhone, isShown, loadNews, newsBox, openThread, thread } from './replies.ts'
+import { closeThread, isShown, loadNews, newsBox, openThread, thread } from './replies.ts'
 import { openReport, reportDialog } from './report.ts'
 import { openReplay, replayDialog } from './replay.ts'
 import { boardOf } from '../shared/boards.ts'
@@ -326,7 +326,7 @@ export function selectionChanged() {
   const item = selectedItem()
   context.hidden = !item
   if (!item) return
-  if (!isShown(item.id)) item.replies && !isPhone() ? openThread(item, false) : closeThread()
+  if (!isShown(item.id)) closeThread()
   const mine = item.owner === state.me?.id
   const parts: Node[] = []
   if (mine && item.kind !== 'emoji') {

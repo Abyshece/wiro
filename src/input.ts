@@ -21,14 +21,14 @@ let gesture: Gesture | null = null
 let spaceDown = false
 /** When the last tap was, to tell two quick ones from two separate ones. */
 let lastTap = 0
-const DOUBLE = 350
+export const DOUBLE = 350
 /** When a click on the blurred board closed the comments. Its second click shouldn't like what was behind it. */
 let closedAt = -Infinity
 let lastCursor = 0
 let last = { x: 0, y: 0 }
 const pointers = new Map<number, { x: number; y: number }>()
 
-let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void; openCorner: (id: number) => void; cleanUp: (box: Box) => void; openAsk: (kind: 'question' | 'poll', x: number, y: number) => void; openThread: (item: Item, write: boolean) => void; closeThread: () => void; toast: (text: string) => void }
+let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void; openCorner: (id: number) => void; cleanUp: (box: Box) => void; openAsk: (kind: 'question' | 'poll', x: number, y: number) => void; openThread: (item: Item, write: boolean) => void; showComments: (item: Item) => void; closeThread: () => void; toast: (text: string) => void }
 export const onInput = (h: typeof ui) => void (ui = h)
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
@@ -111,14 +111,16 @@ canvas.addEventListener('pointerdown', (e) => {
     }
     const hit = itemAt(x, y)
     const part = hit && partAt(hit, x, y)
-    const tap = part === undefined ? undefined : () => {
+    const act = part === undefined ? undefined : () => {
       if (performance.now() - lastTap < DOUBLE) return // or a double click would vote and take it back
       lastTap = performance.now()
       if (part === 'answers') ui.openThread(hit!, true)
       else if (state.me) vote(hit!, part)
       else ui.askToSignUp()
     }
-    select(tap ? null : (hit?.id ?? null))
+    select(act ? null : (hit?.id ?? null))
+    // A click on something with comments shows them, but dragging it doesn't.
+    const tap = act ?? (hit?.replies ? () => ui.showComments(hit) : undefined)
     gesture = hit && hit.owner === state.me?.id
       ? { do: 'move', item: hit, before: { ...hit }, x, y, moved: false, sent: 0, tap }
       : { do: 'pan', x: e.clientX, y: e.clientY, tap }
@@ -317,6 +319,7 @@ canvas.addEventListener('dblclick', (e) => {
 export function editItem(item: Item) {
   if (item.owner !== state.me?.id || (item.kind !== 'sticky' && item.kind !== 'text')) return
   select(null)
+  ui.closeThread()
   edit(item)
 }
 
