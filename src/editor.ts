@@ -1,5 +1,6 @@
 import { MAX_TEXT, type Draft, type Item } from '../shared/protocol.ts'
 import { add, remember, remove, update } from './actions.ts'
+import { showBetween } from './camera.ts'
 import { redraw, toScreen } from './render.ts'
 import { state } from './state.ts'
 import { LINE, fitSticky, measureText } from './text.ts'
@@ -17,7 +18,7 @@ export function edit(item: Draft | Item) {
   box.value = item.text
   box.hidden = false
   placeEditor()
-  box.focus()
+  box.focus({ preventScroll: true })
   box.select()
   redraw()
 }
@@ -44,6 +45,16 @@ export function placeEditor() {
   })
 }
 
+/** Moves what's being written out from under a phone's keyboard. */
+export function keepEditorInView() {
+  const item = state.editing
+  if (!item || !state.keyboard) return
+  const area = item.kind === 'text' ? { ...item, ...measureText(box.value, item.size) } : item
+  const bottom = innerHeight - state.keyboard - 14
+  // Below where the top bar comes back afterwards, if there's room.
+  showBetween(area, 130 + area.h * state.camera.z < bottom ? 130 : 14, bottom)
+}
+
 function finish() {
   const item = state.editing
   if (!item) return
@@ -61,7 +72,10 @@ function finish() {
   redraw()
 }
 
-box.addEventListener('input', placeEditor)
+box.addEventListener('input', () => {
+  placeEditor()
+  keepEditorInView()
+})
 box.addEventListener('blur', finish)
 box.addEventListener('keydown', (e) => {
   e.stopPropagation()

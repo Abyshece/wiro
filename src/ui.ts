@@ -6,7 +6,7 @@ import { enterCorner, flyTo, showAll, showBox, zoomTo } from './camera.ts'
 import { attempt, avatar, h, icon, iconButton, swatches, toast, toasts } from './dom.ts'
 import { SHORTCUTS, canDelete, editItem, select } from './input.ts'
 import { api, reconnect, send } from './net.ts'
-import { closeThread, isShown, loadNews, newsBox, openThread, thread } from './replies.ts'
+import { closeThread, isPhone, isShown, loadNews, newsBox, openThread, thread } from './replies.ts'
 import { openReport, reportDialog } from './report.ts'
 import { openReplay, replayDialog } from './replay.ts'
 import { boardOf } from '../shared/boards.ts'
@@ -363,7 +363,8 @@ export function placeUi() {
   const half = context.offsetWidth / 2 + 8
   const left = Math.min(innerWidth - state.covered - half, Math.max(half, x))
   const above = y - context.offsetHeight - 16
-  const top = above > 70 ? above : Math.min(innerHeight - 130, Math.max(70, toScreen(0, item.y + item.h).y + 16))
+  const free = isPhone() ? 120 : 70 // below the bars at the top
+  const top = above > free ? above : Math.min(innerHeight - 130, Math.max(free, toScreen(0, item.y + item.h).y + 16))
   context.style.transform = `translate(${left}px, ${top}px) translateX(-50%)`
 }
 

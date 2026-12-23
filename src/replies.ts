@@ -1,7 +1,7 @@
 import { MAX_REPLY, type Box, type Item, type Kind, type News, type Reply } from '../shared/protocol.ts'
 import { openAuth } from './auth.ts'
 import { boardOf } from '../shared/boards.ts'
-import { flyTo, showBeside } from './camera.ts'
+import { showBeside, showBetween } from './camera.ts'
 import { visit } from './boards.ts'
 import { ago, attempt, h, icon, iconButton, toast } from './dom.ts'
 import { DOUBLE } from './input.ts'
@@ -20,6 +20,8 @@ export const WIDTH = 300
 /** The list of posts can open comments on something that isn't loaded yet. */
 type Subject = Box & Pick<Item, 'id' | 'kind'>
 let shown: Subject | null = null
+/** How far someone had zoomed in when they opened the comments. */
+let zoom = 1
 
 export const isPhone = () => innerWidth <= 700
 export const isShown = (id: number) => shown?.id === id
@@ -46,6 +48,7 @@ export function openThread(item: Subject, write: boolean) {
     return
   }
   shown = state.items.get(item.id) ?? item
+  zoom = state.camera.z
   const asked = item.kind === 'question'
   const text = h('input', { 'aria-label': asked ? 'Your answer' : 'Your comment', placeholder: asked ? 'What do you think?' : 'Say something nice', required: '', maxlength: MAX_REPLY, autocomplete: 'off' })
   const submit = h('button', { class: 'primary' }, asked ? 'Answer' : 'Send')
@@ -70,15 +73,19 @@ export function openThread(item: Subject, write: boolean) {
   if (!isPhone() && !sideFor(shown)) showBeside(shown, WIDTH + 14)
   placeThread()
   if (write && state.me) text.focus({ preventScroll: true })
-  load(item.id).then(() => isPhone() && isShown(item.id) && keepInView(item))
+  load(item.id)
 }
 
-/** Moves the board up on phones if the comments cover what they're about. */
-function keepInView(item: Subject) {
-  const { z } = state.camera
-  const [top, bottom] = [185, thread.getBoundingClientRect().top - 24]
-  const [x, y] = [item.x + item.w / 2, item.y + item.h / 2]
-  if (toScreen(x, item.y + item.h).y > bottom) flyTo(x, y + (innerHeight / 2 - (top + bottom) / 2) / z, z)
+/** Moves the board on phones so that what the comments are about shows above them, also while typing. */
+function keepInView() {
+  if (!shown || !isPhone()) return
+  showBetween(state.items.get(shown.id) ?? shown, state.keyboard ? 14 : 196, thread.getBoundingClientRect().top - 24, zoom)
+}
+
+/** A phone's keyboard opened or closed, which leaves another amount of room. */
+export function keyboardMoved() {
+  list.scrollTop = list.scrollHeight
+  keepInView()
 }
 
 /** Where the comments fit beside an item, in pixels from the left. */
@@ -87,7 +94,7 @@ function sideFor(b: Box) {
   return right + WIDTH < innerWidth - state.covered ? right : left > 70 ? left : undefined
 }
 
-/** Keeps the comments next to their item, on whichever side has room. On phones they sit above the tools. */
+/** Keeps the comments next to their item, on whichever side has room. On phones they sit at the bottom. */
 export function placeThread() {
   if (!shown) return
   const item = state.items.get(shown.id) ?? shown
@@ -96,7 +103,7 @@ export function placeThread() {
   thread.classList.toggle('away', to.x < 0 || to.y < 0 || from.x > innerWidth || from.y > innerHeight)
   if (isPhone()) return void (thread.style.transform = '')
   const x = sideFor(item) ?? innerWidth - state.covered - WIDTH - 14
-  const y = Math.max(120, Math.min(from.y, innerHeight - thread.offsetHeight - 16))
+  const y = Math.min(Math.max(120, from.y), innerHeight - state.keyboard - thread.offsetHeight - 16)
   thread.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`
 }
 
@@ -112,6 +119,7 @@ async function load(id: number) {
   list.replaceChildren(...(replies.length ? replies.map(row) : [h('li', { class: 'none' }, 'Nothing here yet. Be the first!')]))
   if (atEnd) list.scrollTop = list.scrollHeight
   placeThread()
+  keepInView()
 }
 
 function row(r: Reply) {

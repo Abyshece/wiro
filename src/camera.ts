@@ -100,6 +100,13 @@ export function showBeside(b: Box, width: number) {
   const [x, y] = middle(b, z)
   flyTo(x + (width / 2 - 35) / z, y, z)
 }
+/** On phones, moves the board if something doesn't show between two heights on the screen. */
+export function showBetween(b: Box, top: number, bottom: number, zoom = state.camera.z) {
+  const z = Math.min(zoom, Math.max(60, bottom - top) / b.h)
+  const y = (b.y - state.camera.y) * state.camera.z
+  if (z === state.camera.z && y >= top && y + b.h * z <= bottom) return
+  flyTo(b.x + b.w / 2, b.y + b.h / 2 + (innerHeight - top - bottom) / 2 / z, z)
+}
 /** Arrives at something without zooming in on it. */
 export const lookNear = (b: Box) => lookAt(...middle(b, 0.6))
 

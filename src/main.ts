@@ -5,8 +5,9 @@ import { confirmAdd, forgetHistory, onNotice } from './actions.ts'
 import { openAuth } from './auth.ts'
 import { PAGE, flyTo, lookAt, lookNear, startAt, syncView } from './camera.ts'
 import { toast } from './dom.ts'
-import { placeEditor } from './editor.ts'
+import { keepEditorInView, placeEditor } from './editor.ts'
 import { onInput, select } from './input.ts'
+import { watchKeyboard } from './keyboard.ts'
 import { connect, enter } from './net.ts'
 import { onRender, redraw } from './render.ts'
 import { putCursor, putItem, sortItems, state } from './state.ts'
@@ -14,7 +15,7 @@ import { openAsk } from './ask.ts'
 import { boardsDialog, openBoards, placeInUrl } from './boards.ts'
 import { postChanged, postsChanged, showPosts } from './posts.ts'
 import { showToday } from './today.ts'
-import { closeThread, isShown, openThread, placeThread, repliesChanged, showComments } from './replies.ts'
+import { closeThread, isShown, keyboardMoved, openThread, placeThread, repliesChanged, showComments } from './replies.ts'
 import { acceptInvite, cleanUp, openCorner, placeUi, selectionChanged, setTool, showAccount, showBoard, showMembership, showPeople, showStatus, showUnread } from './ui.ts'
 
 onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, cleanUp, openAsk, openThread, showComments, closeThread, toast })
@@ -23,6 +24,11 @@ onRender(() => {
   placeUi()
   placeThread()
   placeEditor()
+})
+watchKeyboard(() => {
+  keyboardMoved()
+  keepEditorInView()
+  redraw()
 })
 
 /** Follows the address: to a board, and to a spot or a corner on it. */

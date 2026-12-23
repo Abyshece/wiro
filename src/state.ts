@@ -42,6 +42,8 @@ export const state = {
   tiles: new Set<number>(),
   /** How much of the right side of the screen is behind the list of posts, in pixels. */
   covered: 0,
+  /** Height of a phone's keyboard while it covers the page. */
+  keyboard: 0,
   tool: 'select' as Tool,
   stickyColor: '#FFE58A',
   inkColor: '#1B1D29',
