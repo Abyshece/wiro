@@ -15,6 +15,8 @@ export type RemoteCursor = {
 }
 
 export const state = {
+  /** Empty until someone has chosen one. */
+  board: '',
   me: null as Me | null,
   cid: 0,
   online: 0,
@@ -28,13 +30,18 @@ export const state = {
   games: new Map<number, Game>(),
   /** Items this person likes. */
   liked: new Set<number>(),
+  /** Which option this person voted for, by poll. */
+  voted: new Map<number, number>(),
   unread: 0,
   /** The space being marked out for a new corner, or to clean up. */
   claim: null as Box | null,
   tiles: new Set<number>(),
+  /** How much of the right side of the screen is behind the list of posts, in pixels. */
+  covered: 0,
   tool: 'select' as Tool,
   stickyColor: '#FFE58A',
   inkColor: '#1B1D29',
+  cardColor: '#1C7ED6',
   penSize: 4,
   emoji: '❤️',
   selected: null as number | null,

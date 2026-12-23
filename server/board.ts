@@ -1,7 +1,7 @@
 import type { WebSocket } from 'ws'
 import {
-  INK_COLORS, BOARD, MAX_REPLY, PLAZA, SQUIGGLES, TABLES, TODAY, contains, overlaps, tileCount, tilesOf,
-  type Box, type ClientMessage, type Corner, type Cursor, type Day, type Draft, type Item, type Me, type Patch, type Replay, type Reply, type Report, type ServerMessage,
+  BOARD, INK_COLORS, MAX_HEIGHT, MAX_REPLY, PLAZA, SQUIGGLES, TABLES, TILE_COUNT, TODAY, contains, overlaps, tilesOf,
+  type Box, type ClientMessage, type Corner, type Cursor, type Day, type Draft, type Found, type Item, type Me, type Patch, type Post, type Replay, type Reply, type Report, type ServerMessage,
 } from '../shared/protocol.ts'
 import { PROMPTS } from '../shared/prompts.ts'
 import type { Db, User } from './db.ts'
@@ -21,13 +21,12 @@ const MAX_REPLIES_FIRST_DAY = 30
 const MAX_REPLAY = 3000
 /** Coordinates in one replay, which keeps it to a few megabytes at most. */
 const MAX_REPLAY_POINTS = 400_000
-const BASE_HEIGHT = 8000
 const GROW_BY = 2000
-const MAX_HEIGHT = 40_000
 /** The board grows once corners cover this much of what can be claimed. */
 const CROWDED = 0.35
 const CURSORS_PER_TILE = 60
 const PEOPLE_LISTED = 40
+const POSTS_LISTED = 60
 
 type Client = {
   ws: WebSocket
@@ -43,48 +42,76 @@ type Client = {
 
 export const userColor = (id: number) => INK_COLORS[1 + (id % (INK_COLORS.length - 2))]
 
+export const asMe = (user: User | undefined): Me | null => (user ? { id: user.id, name: user.name, color: userColor(user.id), admin: !!user.admin } : null)
+
+/** What all boards share, so that limits and news don't depend on which one someone is on. */
+export type Hub = ReturnType<typeof createHub>
+export function createHub(db: Db) {
+  return {
+    nextItem: db.lastItemId() + 1,
+    owned: new Map<number, Set<Item>>(),
+    clients: new Set<Client>(),
+    mayAdd: limiter(3, 60),
+    mayUpdate: limiter(30, 60),
+    mayReport: limiter(0.1, 10),
+    mayLike: limiter(1, 30),
+    mayPlay: limiter(3, 20),
+  }
+}
+
 const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10)
 
+/** Without capitals and accents, so that "Sao Paulo" finds "São Paulo". */
+export const plain = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+const known = new WeakMap<Item, { text: string; plain: string }>()
+/** An item's words as they are searched, worked out once. */
+function searchable(item: Item) {
+  const text = [item.text, ...(item.options ?? [])].join(' ')
+  let entry = known.get(item)
+  if (entry?.text !== text) known.set(item, (entry = { text, plain: plain(text) }))
+  return entry!.plain
+}
+export const popularity = (p: { likes: number; replies: number; votes: number }) => p.likes * 2 + p.replies * 2 + p.votes
+const asPost = ({ id, kind, by, text, at, likes, replies, votes = [], x, y, w, h }: Item): Post => ({ id, kind, by, text, at, likes, replies, votes: votes.reduce((a, b) => a + b, 0), x, y, w, h })
+
 export type Board = ReturnType<typeof createBoard>
-export function createBoard(db: Db, now: () => number = Date.now) {
+export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
   const items = new Map<number, Item>()
-  const owned = new Map<number, Set<Item>>()
   const hidden = new Set<number>()
-  const corners = createCorners(db)
+  const corners = createCorners(db, id)
   const clients = new Set<Client>()
   const newTile = () => ({ items: new Set<Item>(), viewers: new Set<Client>(), cursors: new Set<Client>(), moved: new Set<Client>() })
-  const tiles: ReturnType<typeof newTile>[] = []
+  const tiles = Array.from({ length: TILE_COUNT }, newTile)
+  let height = BOARD.h
   const dirty = new Map<number, Item>()
   const removed = new Set<number>()
-  let nextItem = db.lastItemId() + 1
   let nextCid = 1
-  let today: Day = db.days()[0] ?? { day: '', prompt: '' }
+  let today: Day = db.days(id)[0] ?? { day: '', prompt: '' }
   const games = createGames((game) => toAll({ t: 'game', game }))
 
-  const mayAdd = limiter(3, 60)
-  const mayUpdate = limiter(30, 60)
-  const mayReport = limiter(0.1, 10)
-  const mayLike = limiter(1, 30)
-  const mayPlay = limiter(3, 20)
+  const { mayAdd, mayUpdate, mayReport, mayLike, mayPlay } = hub
   const mayTalk = limiter(100, 200)
 
-  const ownedBy = (user: number) => owned.get(user) ?? new Set<Item>()
+  /** Everything someone has made, on every board. */
+  const ownedBy = (user: number) => hub.owned.get(user) ?? new Set<Item>()
   function index(item: Item) {
     items.set(item.id, item)
-    owned.set(item.owner, ownedBy(item.owner).add(item))
+    hub.owned.set(item.owner, ownedBy(item.owner).add(item))
     for (const t of tilesOf(item)) tiles[t].items.add(item)
   }
-  /** Tall enough for everything on it, with room left for new corners. Never shrinks while running. */
-  function fitHeight(atLeast: number) {
+  /** Makes the board taller once corners have taken up much of it. Returns whether it grew. */
+  function grow() {
+    const before = height
     const claimed = [...corners.all.values()].reduce((sum, c) => sum + c.w * c.h, 0)
-    let height = atLeast
     while (height < MAX_HEIGHT && claimed > CROWDED * (BOARD.w * height - PLAZA.w * PLAZA.h)) height += GROW_BY
-    BOARD.h = height
-    while (tiles.length < tileCount()) tiles.push(newTile())
+    return height > before
   }
-  const saved = db.loadItems()
-  const lowest = [...saved, ...corners.all.values()].reduce((low, b) => Math.max(low, b.y + b.h), BASE_HEIGHT)
-  fitHeight(Math.ceil(lowest / GROW_BY) * GROW_BY)
+  const written = () => [...items.values()].filter((i) => i.kind !== 'emoji' && i.text.trim().length > 1 && !hidden.has(i.id))
+  const sawBoard = (c: Client) => void (c.me && db.seeBoard(id, c.me.id, now()))
+  const saved = db.loadItems(id)
+  const lowest = [...saved, ...corners.all.values()].reduce((low, b) => Math.max(low, b.y + b.h), height)
+  height = Math.ceil(lowest / GROW_BY) * GROW_BY
+  grow()
   saved.forEach(index)
 
   const sendRaw = (c: Client, data: string) => c.ws.readyState === c.ws.OPEN && c.ws.send(data)
@@ -101,9 +128,9 @@ export function createBoard(db: Db, now: () => number = Date.now) {
     for (const c of clients) send(c, { t: 'corner', corner: asCorner(corner, c.me) })
     return corner
   }
-  function dropCorner(id: number) {
-    corners.drop(id)
-    toAll({ t: 'cornerGone', id })
+  function dropCorner(corner: number) {
+    corners.drop(corner)
+    toAll({ t: 'cornerGone', id: corner })
   }
 
   function hide(item: Item) {
@@ -133,7 +160,7 @@ export function createBoard(db: Db, now: () => number = Date.now) {
   }
 
   function add(user: Me, draft: Draft): Item {
-    const item: Item = { ...draft, id: nextItem++, owner: user.id, by: user.name, at: now(), likes: 0, replies: 0 }
+    const item: Item = { ...draft, id: hub.nextItem++, owner: user.id, by: user.name, at: now(), likes: 0, replies: 0, ...(draft.options && { votes: draft.options.map(() => 0) }) }
     index(item)
     dirty.set(item.id, item)
     return item
@@ -175,7 +202,7 @@ export function createBoard(db: Db, now: () => number = Date.now) {
 
   function flush() {
     if (!dirty.size && !removed.size) return
-    db.save(dirty.values(), removed)
+    db.save(dirty.values(), removed, id)
     dirty.clear()
     removed.clear()
   }
@@ -190,17 +217,22 @@ export function createBoard(db: Db, now: () => number = Date.now) {
       db.archive(done, today.day)
       remove(done, true)
     }
-    db.startDay(day, PROMPTS[Math.floor(Date.parse(day) / DAY) % PROMPTS.length])
-    today = db.day(day)!
+    const prompts = PROMPTS[id]
+    db.startDay(id, day, prompts[Math.floor(Date.parse(day) / DAY) % prompts.length])
+    today = db.day(id, day)!
     toAll({ t: 'today', today })
+  }
+
+  function showCounts(item: Item, patch: Patch) {
+    Object.assign(item, patch)
+    for (const c of viewersOf(tilesOf(item))) send(c, { t: 'patch', id: item.id, patch })
   }
 
   /** Updates the counts everyone sees on an item, and tells whoever made it. */
   function recount(item: Item) {
     const patch = db.counts(item.id)
-    Object.assign(item, patch)
-    for (const c of viewersOf(tilesOf(item))) send(c, { t: 'patch', id: item.id, patch })
-    for (const c of clients) if (c.me?.id === item.owner) send(c, { t: 'news', unread: db.unread(item.owner) })
+    showCounts(item, patch)
+    for (const c of hub.clients) if (c.me?.id === item.owner) send(c, { t: 'news', unread: db.unread(item.owner) })
   }
 
   /** Why someone can't put something here, or nothing if they can. */
@@ -220,7 +252,7 @@ export function createBoard(db: Db, now: () => number = Date.now) {
       return
     }
     if (m.t === 'cursor') {
-      const at = cleanBox({ x: m.x, y: m.y, w: 0, h: 0 })
+      const at = cleanBox({ x: m.x, y: m.y, w: 0, h: 0 }, height)
       if (!at) return
       const tile = tilesOf(at)[0]
       if (c.cursor && c.cursor.tile !== tile) {
@@ -245,7 +277,7 @@ export function createBoard(db: Db, now: () => number = Date.now) {
         return refuse(`New accounts can add ${MAX_ITEMS_FIRST_DAY} things on their first day. You can add more tomorrow.`)
       if (had.size >= MAX_ITEMS_PER_USER)
         return refuse(`You have ${MAX_ITEMS_PER_USER} things on the board, which is the limit. Delete some to add more.`)
-      const draft = cleanDraft(m.item)
+      const draft = cleanDraft(m.item, height)
       if (!draft) return refuse('That doesn’t fit on the board. Try it further from the edge, or smaller.')
       const why = refusal(draft, me.id)
       if (why) return refuse(why)
@@ -279,10 +311,16 @@ export function createBoard(db: Db, now: () => number = Date.now) {
       if (db.setLike(item.id, me.id, m.on === true, now())) recount(item)
       return
     }
+    if (m.t === 'vote') {
+      if (!item.options || !Number.isInteger(m.option) || !(m.option in item.options) || !mayLike(me.id)) return
+      flush() // the vote row points at the item row
+      db.vote(item.id, me.id, m.option)
+      return showCounts(item, { votes: db.votes(item) })
+    }
     if (m.t === 'remove') {
       if (mayTidy(me, item)) remove([item])
     } else if (m.t === 'update' && mine) {
-      const next = mayUpdate(me.id) ? applyPatch(item, m.patch) : null
+      const next = mayUpdate(me.id) ? applyPatch(item, m.patch, height) : null
       const why = next && refusal(next, me.id)
       if (next && !why) return change(item, next, c)
       send(c, { t: 'item', item }) // put the sender's copy back
@@ -291,13 +329,16 @@ export function createBoard(db: Db, now: () => number = Date.now) {
   }
 
   function connect(ws: WebSocket, user: User | undefined) {
-    const me = user ? { id: user.id, name: user.name, color: userColor(user.id), admin: !!user.admin } : null
+    const me = asMe(user)
     const c: Client = { ws, cid: nextCid++, me, since: user?.created ?? 0, name: me?.name ?? 'Guest', color: me?.color ?? '#868E96', tiles: new Set(), cursor: null }
     clients.add(c)
+    hub.clients.add(c)
+    sawBoard(c)
     send(c, {
-      t: 'hello', me, cid: c.cid, today, games: games.all(), height: BOARD.h,
+      t: 'hello', me, cid: c.cid, today, games: games.all(), height,
       corners: [...corners.all.values()].map((k) => asCorner(k, me)),
       liked: me ? db.likedBy(me.id) : [],
+      voted: me ? db.votedBy(me.id) : [],
       unread: me ? db.unread(me.id) : 0,
     })
     sendRaw(c, peopleData())
@@ -312,7 +353,8 @@ export function createBoard(db: Db, now: () => number = Date.now) {
     })
     ws.on('error', () => {})
     ws.on('close', () => {
-      clients.delete(c)
+      hub.clients.delete(c)
+      if (clients.delete(c)) sawBoard(c)
       setView(c, new Set())
       if (!c.cursor) return
       const t = tiles[c.cursor.tile]
@@ -322,7 +364,7 @@ export function createBoard(db: Db, now: () => number = Date.now) {
     })
   }
 
-  for (const { id, trusted } of db.reports()) if (trusted >= REPORTS_TO_HIDE && items.has(id)) hide(items.get(id)!)
+  for (const r of db.reports()) if (r.trusted >= REPORTS_TO_HIDE && items.has(r.id)) hide(items.get(r.id)!)
   turnDay()
 
   const cursorTimer = setInterval(() => {
@@ -363,14 +405,38 @@ export function createBoard(db: Db, now: () => number = Date.now) {
 
   return {
     connect,
-    reports: (): Report[] => [
-      ...db.reportedReplies().map((r) => ({ reply: asReply(r, undefined), count: 1 })),
-      ...db.cornerReports().map(({ id, count }) => ({ corner: asCorner(corners.all.get(id)!, null), count })),
-      ...db.reports().slice(0, 100).flatMap(({ id, count, trusted }) => {
-        const found = items.has(id) ? { item: items.get(id)!, day: null } : db.archivedItem(id)
-        return found ? [{ ...found, count, hidden: trusted >= REPORTS_TO_HIDE }] : []
-      }),
-    ],
+    id,
+    /** How busy it is: people here now, and questions and polls in all and since someone's last visit. */
+    activity(since: number | undefined, user: number | undefined) {
+      const asked = [...items.values()].filter((i) => (i.kind === 'question' || i.kind === 'poll') && !hidden.has(i.id))
+      const fresh = since === undefined ? 0 : asked.filter((i) => i.at > since && i.owner !== user).length
+      return { here: clients.size, asked: asked.length, fresh }
+    },
+    /** Everything with words in it, newest first or most popular first. */
+    posts: (top: boolean): Post[] =>
+      written()
+        .map(asPost)
+        .sort((a, b) => (top ? popularity(b) - popularity(a) : 0) || b.at - a.at || b.id - a.id)
+        .slice(0, POSTS_LISTED),
+    /** What has all of these words in it. */
+    search(words: string[]): Found[] {
+      const has = (text: string) => words.every((w) => text.includes(w))
+      return [
+        ...[...corners.all.values()].filter((c) => has(plain(c.name))).map(({ id: corner, by, name, x, y, w, h }) => ({ board: id, id: corner, kind: 'corner' as const, by, text: name, at: 0, likes: 0, replies: 0, votes: 0, x, y, w, h })),
+        ...written().filter((i) => has(searchable(i))).map((i) => ({ board: id, ...asPost(i) })),
+      ]
+    },
+    reports(): Report[] {
+      const board = id
+      return [
+        ...db.reportedReplies().flatMap((r) => (items.has(r.item) || db.archivedItem(r.item, id) ? [{ board, reply: asReply(r, undefined), count: 1 }] : [])),
+        ...db.cornerReports().flatMap((r) => (corners.all.has(r.id) ? [{ board, corner: asCorner(corners.all.get(r.id)!, null), count: r.count }] : [])),
+        ...db.reports().flatMap((r) => {
+          const found = items.has(r.id) ? { item: items.get(r.id)!, day: null } : db.archivedItem(r.id, id)
+          return found ? [{ board, ...found, count: r.count, hidden: r.trusted >= REPORTS_TO_HIDE }] : []
+        }).slice(0, 100),
+      ]
+    },
     /** A moderator decided it can stay. */
     keep({ itemId, cornerId, replyId }: { itemId?: unknown; cornerId?: unknown; replyId?: unknown }) {
       if (replyId) return db.keepReply(Number(replyId))
@@ -380,10 +446,10 @@ export function createBoard(db: Db, now: () => number = Date.now) {
       if (item) unhide(item)
     },
     /** Works on past days' drawings too, which are no longer on the board. */
-    deleteItem(id: number) {
-      const item = items.get(id)
+    deleteItem(itemId: number) {
+      const item = items.get(itemId)
       if (item) return remove([item])
-      if (db.archivedItem(id)) removed.add(id)
+      if (db.archivedItem(itemId, id)) removed.add(itemId)
     },
     /** Removes what was added to an area in the last while. With `count`, only says how much that would be. */
     clear(input: { minutes?: unknown; count?: unknown } & Partial<Box>) {
@@ -396,14 +462,14 @@ export function createBoard(db: Db, now: () => number = Date.now) {
       return { count: found.length }
     },
     days: {
-      list: () => db.days().filter((d) => d.day === today.day || d.count > 0),
+      list: () => db.days(id).filter((d) => d.day === today.day || d.count > 0),
       replay(day: string, wholeBoard: boolean): Replay {
-        const that = db.day(day)
+        const that = db.day(id, day)
         if (!that) throw new HttpError(404, 'There’s nothing from that day.')
         const live = wholeBoard || day === today.day
         const reported = new Set(db.reports().flatMap((r) => (r.trusted >= REPORTS_TO_HIDE ? [r.id] : [])))
         let room = MAX_REPLAY_POINTS
-        const found = (live ? [...items.values()] : db.archivedItems(day))
+        const found = (live ? [...items.values()] : db.archivedItems(id, day))
           .filter((i) => !reported.has(i.id) && (wholeBoard ? dayOf(i.at) === day : contains(TODAY, i)))
           .slice(-MAX_REPLAY)
           .reverse()
@@ -447,11 +513,9 @@ export function createBoard(db: Db, now: () => number = Date.now) {
       },
       claim(user: User, input: Record<string, unknown>) {
         const isTaken = (box: Box) => tilesOf(box).flatMap((t) => [...tiles[t].items]).some((i) => i.owner !== user.id && overlaps(i, box))
-        const { id } = announce(corners.claim(user, input, isTaken))
-        const before = BOARD.h
-        fitHeight(before)
-        if (BOARD.h > before) toAll({ t: 'grow', height: BOARD.h })
-        return id
+        const corner = announce(corners.claim(user, input, isTaken, height))
+        if (grow()) toAll({ t: 'grow', height })
+        return asCorner(corner, asMe(user))
       },
       update: (user: User, input: Record<string, unknown>) => void announce(corners.update(user.id, input)),
       join: (user: User, id: number, key: unknown) => void announce(corners.join({ id: user.id, name: user.name }, id, key)),
@@ -460,7 +524,7 @@ export function createBoard(db: Db, now: () => number = Date.now) {
         const person = db.userById(personId)
         if (!person) throw new HttpError(404, 'There’s no such person.')
         const corner = announce(corners.block(user.id, { id: person.id, name: person.name }))
-        remove([...ownedBy(personId)].filter((i) => overlaps(corner, i)))
+        remove([...ownedBy(personId)].filter((i) => items.has(i.id) && overlaps(corner, i)))
       },
       forget: (user: User, personId: number) => void announce(corners.forget(user.id, personId)),
       /** Drawings stay; only the claim goes. */
@@ -474,14 +538,10 @@ export function createBoard(db: Db, now: () => number = Date.now) {
         db.reportCorner(id, user.id)
       },
     },
-    /** Bans the user, removes everything they made and disconnects them. */
-    ban(userId: number) {
-      if (!db.ban(userId)) return false
-      remove([...ownedBy(userId)])
+    /** Takes everything someone made off this board, with their corner, and disconnects them. */
+    removePerson(userId: number) {
+      remove([...ownedBy(userId)].filter((i) => items.has(i.id)))
       flush()
-      const liked = db.likedBy(userId)
-      db.wipe(userId)
-      for (const id of liked) if (items.has(id)) recount(items.get(id)!)
       const corner = corners.ownedBy(userId)
       if (corner) dropCorner(corner.id)
       for (const c of clients)
@@ -489,10 +549,18 @@ export function createBoard(db: Db, now: () => number = Date.now) {
           c.me = null // messages already on the wire must not count
           c.ws.close(1008, 'Banned')
         }
-      return true
+    },
+    /** Shows the right counts again after likes and votes have gone. */
+    refresh(ids: number[]) {
+      for (const item of ids.flatMap((i) => items.get(i) ?? [])) {
+        recount(item)
+        if (item.options) showCounts(item, { votes: db.votes(item) })
+      }
     },
     close() {
       for (const t of [cursorTimer, peopleTimer, saveTimer]) clearInterval(t)
+      clients.forEach(sawBoard)
+      clients.clear() // they may only notice after the database has closed
       flush()
     },
   }

@@ -1,48 +1,52 @@
 import type { Board } from './board.ts'
+import type { Boards } from './boards.ts'
 import type { User } from './db.ts'
 import { HttpError } from './errors.ts'
 
 type Input = Record<string, unknown>
-type Action = (user: User, input: Input) => unknown
-type PublicAction = (user: User | undefined, input: Input) => unknown
+type Action = (user: User, input: Input, board: Board) => unknown
+type PublicAction = (user: User | undefined, input: Input, board: Board) => unknown
 
 /** What browsers can ask for besides live messages, by "METHOD path". Signing up and in is in server.ts. */
-export function createApi(board: Board): Record<string, PublicAction> {
-  const signedIn = (f: Action): PublicAction => (user, input) => {
+export function createApi(boards: Boards): Record<string, PublicAction> {
+  const signedIn = (f: Action): PublicAction => (user, input, board) => {
     if (!user) throw new HttpError(401, 'Sign up first.')
-    return f(user, input)
+    return f(user, input, board)
   }
   const moderator = (f: Action) =>
-    signedIn((user, input) => {
+    signedIn((user, input, board) => {
       if (!user.admin) throw new HttpError(403, 'Moderators only.')
-      return f(user, input)
+      return f(user, input, board)
     })
-  const { corner, social, days } = board
 
   return {
-    'GET days': () => days.list(),
-    'GET replay': (_, { day, scope }) => days.replay(String(day), scope === 'board'),
-    'GET replies': (user, { id }) => social.replies(user, Number(id)),
-    'POST reply': signedIn((user, { id, text }) => social.reply(user, Number(id), text)),
-    'POST reply/delete': signedIn((user, { id }) => social.deleteReply(user, Number(id))),
-    'POST reply/report': signedIn((_, { id }) => social.reportReply(Number(id))),
-    'GET news': signedIn((user) => social.news(user)),
+    'GET boards': (user) => boards.list(user),
+    'POST boards/join': signedIn((user, { id, on }) => boards.join(user, id, on === true)),
+    'GET search': (_, { q }) => boards.search(q),
+    'GET posts': (_, { sort }, board) => board.posts(sort === 'top'),
+    'GET days': (_, __, board) => board.days.list(),
+    'GET replay': (_, { day, scope }, board) => board.days.replay(String(day), scope === 'board'),
+    'GET replies': (user, { id }, board) => board.social.replies(user, Number(id)),
+    'POST reply': signedIn((user, { id, text }, board) => board.social.reply(user, Number(id), text)),
+    'POST reply/delete': signedIn((user, { id }, board) => board.social.deleteReply(user, Number(id))),
+    'POST reply/report': signedIn((_, { id }, board) => board.social.reportReply(Number(id))),
+    'GET news': signedIn((user, _, board) => board.social.news(user)),
 
-    'GET corner': signedIn((user) => corner.mine(user)),
-    'POST corner/claim': signedIn((user, input) => ({ id: corner.claim(user, input) })),
-    'POST corner/update': signedIn((user, input) => corner.update(user, input)),
-    'POST corner/join': signedIn((user, { id, key }) => corner.join(user, Number(id), key)),
-    'POST corner/block': signedIn((user, { id }) => corner.block(user, Number(id))),
-    'POST corner/forget': signedIn((user, { id }) => corner.forget(user, Number(id))),
-    'POST corner/give-up': signedIn((user, { id }) => corner.giveUp(user, Number(id))),
-    'POST corner/report': signedIn((user, { id }) => corner.report(user, Number(id))),
+    'GET corner': signedIn((user, _, { corner }) => corner.mine(user)),
+    'POST corner/claim': signedIn((user, input, { corner }) => corner.claim(user, input)),
+    'POST corner/update': signedIn((user, input, { corner }) => corner.update(user, input)),
+    'POST corner/join': signedIn((user, { id, key }, { corner }) => corner.join(user, Number(id), key)),
+    'POST corner/block': signedIn((user, { id }, { corner }) => corner.block(user, Number(id))),
+    'POST corner/forget': signedIn((user, { id }, { corner }) => corner.forget(user, Number(id))),
+    'POST corner/give-up': signedIn((user, { id }, { corner }) => corner.giveUp(user, Number(id))),
+    'POST corner/report': signedIn((user, { id }, { corner }) => corner.report(user, Number(id))),
 
-    'GET reports': moderator(() => board.reports()),
-    'POST reports/keep': moderator((_, input) => board.keep(input)),
-    'POST reports/delete': moderator((_, { itemId }) => board.deleteItem(Number(itemId))),
-    'POST clear': moderator((_, input) => board.clear(input)),
+    'GET reports': moderator(() => boards.reports()),
+    'POST reports/keep': moderator((_, input, board) => board.keep(input)),
+    'POST reports/delete': moderator((_, { itemId }, board) => board.deleteItem(Number(itemId))),
+    'POST clear': moderator((_, input, board) => board.clear(input)),
     'POST ban': moderator((_, { userId }) => {
-      if (!board.ban(Number(userId))) throw new HttpError(400, 'That account can’t be banned.')
+      if (!boards.ban(Number(userId))) throw new HttpError(400, 'That account can’t be banned.')
     }),
   }
 }

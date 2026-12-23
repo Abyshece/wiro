@@ -13,6 +13,7 @@ export function openAuth(mode: 'signup' | 'login', title = mode === 'signup' ? '
     h('h2', { id: 'auth-title' }, title),
     h('label', {}, 'Name', name, ...(joining ? [h('small', {}, 'Everyone sees this next to your cursor.')] : [])),
     h('label', {}, 'Password', password, ...(joining ? [h('small', {}, 'At least 8 characters. There’s no reset yet, so keep it safe.')] : [])),
+    ...(joining ? [h('small', {}, 'By signing up you agree to the ', h('a', { href: '/terms' }, 'terms'), ' and the ', h('a', { href: '/privacy' }, 'privacy policy'), '.')] : []),
     error,
     submit,
     h('button', { type: 'button', class: 'plain', click: () => openAuth(joining ? 'login' : 'signup') }, joining ? 'I already have an account' : 'I’m new here'),

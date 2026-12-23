@@ -7,33 +7,50 @@ import { flyTo, lookAt, startAt, syncView } from './camera.ts'
 import { toast } from './dom.ts'
 import { placeEditor } from './editor.ts'
 import { onInput, select } from './input.ts'
-import { connect } from './net.ts'
+import { connect, enter } from './net.ts'
 import { onRender, redraw } from './render.ts'
 import { putCursor, putItem, sortItems, state } from './state.ts'
+import { openAsk } from './ask.ts'
+import { boardsDialog, openBoards, placeInUrl } from './boards.ts'
+import { postsChanged, showPosts } from './posts.ts'
 import { showToday } from './today.ts'
-import { repliesChanged } from './replies.ts'
-import { acceptInvite, cleanUp, nameCorner, openCorner, placeUi, selectionChanged, setTool, showAccount, showPeople, showStatus, showUnread } from './ui.ts'
+import { openReplies, repliesChanged } from './replies.ts'
+import { acceptInvite, cleanUp, nameCorner, openCorner, placeUi, selectionChanged, setTool, showAccount, showBoard, showPeople, showStatus, showUnread } from './ui.ts'
 
-onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, nameCorner, cleanUp, toast })
+onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, nameCorner, cleanUp, openAsk, openReplies, toast })
 onNotice(toast)
 onRender(() => {
   placeUi()
   placeEditor()
 })
 
-function spotInUrl() {
-  const m = /^#(\d+),(\d+),(\d+)$/.exec(location.hash)
-  return m && ([+m[1], +m[2], Math.min(4, Math.max(0.05, +m[3] / 100))] as const)
+/** Follows the address: to a board, and to a spot or a corner on it. */
+function follow() {
+  const place = placeInUrl()
+  if (!place) return openBoards()
+  if (boardsDialog.open) boardsDialog.close()
+  if (place.board !== state.board) return arrive(place.board)
+  if (place.invite) acceptInvite(place.invite.id, place.invite.key)
+  else if (place.spot) flyTo(...place.spot)
 }
-const inviteInUrl = () => /^#corner-(\d+)-([\w-]+)$/.exec(location.hash)
-addEventListener('hashchange', () => {
-  const invite = inviteInUrl()
-  if (invite) return acceptInvite(+invite[1], invite[2])
-  const spot = spotInUrl()
-  if (spot) flyTo(...spot)
-})
+addEventListener('hashchange', follow)
 
 let placed = false
+function arrive(board: string) {
+  state.board = board
+  placed = false
+  forgetHistory()
+  leaveBoard()
+  setTool('select')
+  showBoard()
+  showPosts(true)
+  enter()
+}
+function leaveBoard() {
+  for (const known of [state.items, state.cursors, state.pending, state.tiles, state.corners, state.games]) known.clear()
+  select(null)
+}
+
 function receive(m: ServerMessage) {
   switch (m.t) {
     case 'hello': {
@@ -41,23 +58,24 @@ function receive(m: ServerMessage) {
       state.me = m.me
       state.cid = m.cid
       // Start over: anything could have changed while we were away.
-      for (const known of [state.items, state.cursors, state.pending, state.tiles, state.corners]) known.clear()
+      leaveBoard()
       BOARD.h = m.height
       state.today = m.today
       state.games = new Map(m.games.map((g) => [g.table, g]))
       state.liked = new Set(m.liked)
+      state.voted = new Map(m.voted)
       state.unread = m.unread
       showToday()
       for (const corner of m.corners) state.corners.set(corner.id, corner)
       if (!state.me) setTool('select')
       showAccount()
-      const spot = spotInUrl()
-      if (!placed && spot) lookAt(...spot)
+      const place = placeInUrl()
+      if (!placed && place?.spot) lookAt(...place.spot)
       else if (!placed) startAt(TODAY)
+      else showPosts(false)
       placed = true
       syncView()
-      const invite = inviteInUrl()
-      if (invite) acceptInvite(+invite[1], invite[2])
+      if (place?.invite) acceptInvite(place.invite.id, place.invite.key)
       break
     }
     case 'tiles': {
@@ -71,6 +89,7 @@ function receive(m: ServerMessage) {
     case 'added':
       confirmAdd(m.ref, m.item)
       putItem(m.item)
+      if (m.item.text) postsChanged()
       break
     case 'item':
       putItem(m.item)
@@ -127,3 +146,4 @@ function receive(m: ServerMessage) {
 }
 
 connect({ message: receive, status: showStatus })
+follow()

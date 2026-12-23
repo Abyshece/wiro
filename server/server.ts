@@ -2,9 +2,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { readFile } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
 import { WebSocketServer } from 'ws'
+import { BOARDS } from '../shared/boards.ts'
 import { createApi } from './api.ts'
 import { checkPassword, hashPassword, hashToken, limiter, newToken } from './auth.ts'
-import { createBoard } from './board.ts'
+import { createBoards } from './boards.ts'
 import { openDb, type User } from './db.ts'
 import { HttpError } from './errors.ts'
 
@@ -33,8 +34,8 @@ type Options = {
 export async function startServer({ port, dbPath, dev, clientIpHeader, admins = [], now }: Options) {
   const db = openDb(dbPath)
   for (const name of admins) if (!db.makeAdmin(name)) console.warn(`ADMINS: there is no account called ${name} yet`)
-  const board = createBoard(db, now)
-  const actions = createApi(board)
+  const boards = createBoards(db, now)
+  const actions = createApi(boards)
   const maySignUp = limiter(20 / 3600, 20)
   const mayAsk = limiter(1, 40)
   const mayLogIn = limiter(10 / 60, 20)
@@ -95,6 +96,7 @@ export async function startServer({ port, dbPath, dev, clientIpHeader, admins = 
   async function route(req: IncomingMessage, res: ServerResponse) {
     const { pathname: path, searchParams } = new URL(req.url ?? '/', 'http://x')
     if (path.startsWith('/api/')) return api(req, res, `${req.method} ${path.slice(5)}`, searchParams)
+    if (BOARDS.some((b) => path === `/${b.id}`)) return void res.writeHead(302, { location: `/#${path.slice(1)}` }).end() // easy to say out loud
     if (vite) return void vite.middlewares(req, res)
     return serveFile(res, path)
   }
@@ -135,7 +137,7 @@ export async function startServer({ port, dbPath, dev, clientIpHeader, admins = 
     const user = userOf(req)
     if (!mayAsk(user?.id ?? ipOf(req))) throw new HttpError(429, 'That was a lot at once. Wait a few seconds.')
     const input = req.method === 'GET' ? Object.fromEntries(query) : await readBody(req)
-    json(res, 200, action(user, input) ?? { ok: true })
+    json(res, 200, action(user, input, boards.get(query.get('board') ?? 'world')) ?? { ok: true })
   }
 
   async function serveFile(res: ServerResponse, path: string) {
@@ -145,6 +147,7 @@ export async function startServer({ port, dbPath, dev, clientIpHeader, admins = 
     } catch {
       throw new HttpError(400, 'Bad path.')
     }
+    if (!extname(file)) file += '.html' // such as /privacy
     const body = file.startsWith('/') && !file.includes('\0') ? await readFile(join(DIST, file)).catch(() => null) : null
     if (!body) throw new HttpError(404, 'Not found.')
     res.writeHead(200, {
@@ -158,12 +161,14 @@ export async function startServer({ port, dbPath, dev, clientIpHeader, admins = 
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 })
   http.on('upgrade', (req, socket, head) => {
-    if (req.url !== '/ws') {
+    const url = new URL(req.url ?? '/', 'http://x')
+    if (url.pathname !== '/ws') {
       if (!vite) socket.destroy()
       return // Vite's hot reload has its own listener in dev
     }
     const ip = ipOf(req)
-    if (!sameOrigin(req) || (sockets.get(ip) ?? 0) >= SOCKETS_PER_IP) return socket.destroy()
+    const board = url.searchParams.get('board') ?? 'world'
+    if (!sameOrigin(req) || !BOARDS.some((b) => b.id === board) || (sockets.get(ip) ?? 0) >= SOCKETS_PER_IP) return socket.destroy()
     wss.handleUpgrade(req, socket, head, (ws) => {
       sockets.set(ip, (sockets.get(ip) ?? 0) + 1)
       ws.on('close', () => {
@@ -179,7 +184,7 @@ export async function startServer({ port, dbPath, dev, clientIpHeader, admins = 
         ws.ping()
       }, 30_000)
       ws.on('close', () => clearInterval(ping))
-      board.connect(ws, userOf(req))
+      boards.get(board).connect(ws, userOf(req))
     })
   })
 
@@ -190,7 +195,7 @@ export async function startServer({ port, dbPath, dev, clientIpHeader, admins = 
       for (const ws of wss.clients) ws.terminate()
       await vite?.close()
       await new Promise((ok) => (http.close(ok), http.closeAllConnections()))
-      board.close()
+      boards.close()
       db.close()
     },
   }

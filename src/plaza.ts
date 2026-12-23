@@ -1,9 +1,10 @@
 import { SQUIGGLES, TABLES, TODAY, type Box, type Game } from '../shared/protocol.ts'
+import { boardOf } from '../shared/boards.ts'
 import { trace } from './path.ts'
 import { state } from './state.ts'
 import { FONT } from './text.ts'
 
-// The shared middle of the board: today's prompt, squiggles to finish and the game tables.
+// The middle of every board: today's prompt, squiggles to finish and the game tables.
 
 const INK = '#1C1C1E'
 const SOFT = '#5C5F6B'
@@ -42,6 +43,14 @@ export function cellAt(x: number, y: number) {
   return { table, cell: Math.floor(((y - t.y) / t.h) * 3) * 3 + Math.floor(((x - t.x) / t.w) * 3) }
 }
 
+function write(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, font: string, color: string, align: CanvasTextAlign = 'left', max?: number) {
+  ctx.font = `${font} ${FONT}`
+  ctx.fillStyle = color
+  ctx.textAlign = align
+  ctx.textBaseline = 'alphabetic'
+  ctx.fillText(text, x, y, max)
+}
+
 export function drawPlaza(ctx: CanvasRenderingContext2D) {
   const card = (b: Box) => {
     ctx.fillStyle = '#fff'
@@ -52,19 +61,11 @@ export function drawPlaza(ctx: CanvasRenderingContext2D) {
     ctx.fill()
     ctx.stroke()
   }
-  const write = (text: string, x: number, y: number, font: string, color: string, align: CanvasTextAlign = 'left', max?: number) => {
-    ctx.font = `${font} ${FONT}`
-    ctx.fillStyle = color
-    ctx.textAlign = align
-    ctx.textBaseline = 'alphabetic'
-    ctx.fillText(text, x, y, max)
-  }
-
   card(TODAY)
-  write(state.today.prompt, TODAY.x + 4, TODAY.y - 30, '800 60px', INK, 'left', 1130)
-  write('A new page every day', TODAY.x + TODAY.w - 4, TODAY.y - 32, '600 28px', SOFT, 'right')
+  write(ctx, state.today.prompt, TODAY.x + 4, TODAY.y - 30, '800 60px', INK, 'left', 1130)
+  write(ctx, 'A new page every day', TODAY.x + TODAY.w - 4, TODAY.y - 32, '600 28px', SOFT, 'right')
 
-  write('Finish the squiggle', SQUIGGLES[0].x + 2, SQUIGGLES[0].y - 24, '700 30px', INK)
+  write(ctx, 'Finish the squiggle', SQUIGGLES[0].x + 2, SQUIGGLES[0].y - 24, '700 30px', INK)
   for (const box of SQUIGGLES) {
     card(box)
     ctx.save()
@@ -76,7 +77,7 @@ export function drawPlaza(ctx: CanvasRenderingContext2D) {
     ctx.restore()
   }
 
-  write('Noughts and crosses', TABLES[0].x + 2, TABLES[0].y - 24, '700 30px', INK)
+  write(ctx, 'Noughts and crosses', TABLES[0].x + 2, TABLES[0].y - 24, '700 30px', INK)
   TABLES.forEach((box, n) => {
     const game = state.games.get(n)
     if (!game) return
@@ -106,10 +107,11 @@ export function drawPlaza(ctx: CanvasRenderingContext2D) {
       }
       ctx.stroke()
     })
-    write(status(game), box.x + box.w / 2, box.y + box.h + 28, '600 20px', SOFT, 'center', box.w)
+    write(ctx, status(game), box.x + box.w / 2, box.y + box.h + 28, '600 20px', SOFT, 'center', box.w)
   })
 
   const middle = TODAY.x + TODAY.w / 2
-  write('wiro', middle, TODAY.y + TODAY.h + 150, '800 150px', '#DEDEE3', 'center')
-  write('One open board for the whole world', middle, TODAY.y + TODAY.h + 215, '600 34px', '#A9ABB4', 'center')
+  const { id, name, hint } = boardOf(state.board)!
+  write(ctx, id === 'world' ? 'wiro' : name, middle, TODAY.y + TODAY.h + 150, '800 150px', '#DEDEE3', 'center')
+  write(ctx, id === 'world' ? 'One open board for the whole world' : hint, middle, TODAY.y + TODAY.h + 215, '600 34px', '#A9ABB4', 'center')
 }

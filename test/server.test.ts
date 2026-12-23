@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { WebSocket } from 'ws'
-import { BOARD, SQUIGGLES, TABLES, TODAY, tileCount, type Box, type ClientMessage, type Draft, type Item, type News, type Replay, type Reply, type Report, type ServerMessage } from '../shared/protocol.ts'
+import { PLAZA, SQUIGGLES, TABLES, TODAY, cardHeight, overlaps, type Box, type ClientMessage, type Draft, type Item, type News, type Replay, type Reply, type Report, type ServerMessage } from '../shared/protocol.ts'
+import type { Found, Post } from '../shared/protocol.ts'
+import type { BoardInfo } from '../shared/boards.ts'
 import { openDb } from '../server/db.ts'
 import { startServer } from '../server/server.ts'
 
@@ -25,8 +27,8 @@ const post = (path: string, body: unknown, cookie = '', origin = base()) =>
 const cookieOf = (r: Response) => r.headers.get('set-cookie')!.split(';')[0]
 const signUp = async (name: string) => cookieOf(await post('/api/signup', { name, password: 'correct horse' }))
 
-async function join_(cookie = '', view = { x: 0, y: 0, w: 900, h: 900 }) {
-  const ws = new WebSocket(`${base().replace('http', 'ws')}/ws`, { headers: { origin: base(), cookie } })
+async function join_(cookie = '', view: Box = { x: 0, y: 0, w: 900, h: 900 }, board = 'world') {
+  const ws = new WebSocket(`${base().replace('http', 'ws')}/ws?board=${board}`, { headers: { origin: base(), cookie } })
   const log: ServerMessage[] = []
   ws.on('message', (d) => log.push(JSON.parse(String(d))))
   const send = (m: ClientMessage) => ws.send(JSON.stringify(m))
@@ -239,18 +241,18 @@ test('an invite-only corner lets in people with the link, and nobody else', asyn
 
 test('owners can clean up their corner and block people from it', async () => {
   const cookie = await signUp('Nia')
-  await ok(post('/api/corner/claim', spot({ x: 2400, y: 6500 }), cookie))
+  await ok(post('/api/corner/claim', spot({ x: 10100, y: 6500 }), cookie))
   const owner = await join_(cookie)
-  const pest = await join_(await signUp('Pest'), { x: 2300, y: 6400, w: 900, h: 900 })
-  const a = await put(pest, sticky({ x: 2500, y: 6600 }))
-  const b = await put(pest, sticky({ x: 2800, y: 6600 }))
-  const elsewhere = await put(pest, sticky({ x: 2500, y: 7300 }))
+  const pest = await join_(await signUp('Pest'), { x: 10000, y: 6400, w: 900, h: 900 })
+  const a = await put(pest, sticky({ x: 10200, y: 6600 }))
+  const b = await put(pest, sticky({ x: 10500, y: 6600 }))
+  const elsewhere = await put(pest, sticky({ x: 10200, y: 7300 }))
   owner.send({ t: 'remove', id: elsewhere.id })
   owner.send({ t: 'remove', id: a.id })
   assert.deepEqual((await pest.next('removed')).ids, [a.id])
   await ok(post('/api/corner/block', { id: a.owner }, cookie))
   assert.deepEqual((await pest.next('removed')).ids, [b.id])
-  pest.send({ t: 'add', ref: 1, item: sticky({ x: 2500, y: 6600 }) })
+  pest.send({ t: 'add', ref: 1, item: sticky({ x: 10200, y: 6600 }) })
   assert.match((await pest.next('notice')).text, /Nia chooses/)
 })
 
@@ -430,22 +432,118 @@ test('the board grows downwards as corners fill it', async () => {
   const path = join(dir, 'crowded.db')
   const db = openDb(path)
   const free: Box[] = []
-  for (let y = 0; y + 900 <= 8000; y += 950) for (let x = 0; x + 1200 <= 12000; x += 1200) if (y + 900 < 3300 || y > 4750) free.push({ x, y, w: 1200, h: 900 })
+  for (let y = 0; y + 900 <= 8000; y += 950) for (let x = 0; x + 1200 <= 12000; x += 1200) {
+    const box = { x, y, w: 1200, h: 900 }
+    if (!overlaps(PLAZA, box)) free.push(box)
+  }
   for (const [i, box] of free.slice(0, 29).entries()) {
     const user = db.addUser(`Crowd${i}`, 'x')!
-    db.addCorner({ ...box, owner: user.id, name: `C${i}`, open: true, key: `k${i}` } as never)
+    db.addCorner({ ...box, owner: user.id, name: `C${i}`, open: true, key: `k${i}`, by: '' }, 'world')
   }
   db.close()
   await server.close()
   server = await startServer({ ...options, dbPath: path })
-  assert.equal(BOARD.h, 8000)
   const a = await join_(await signUp('Zed'))
+  assert.equal(a.hello.height, 8000)
   await ok(post('/api/corner/claim', { ...free[29], name: 'Last', open: true }, a && cookieOf(await post('/api/login', { name: 'Zed', password: 'correct horse' }))))
   assert.equal((await a.next('grow')).height, 10_000)
-  assert.equal(tileCount(), 120)
   const low = await put(a, sticky({ x: 300, y: 9500 }))
   assert.ok((await join_('', { x: 0, y: 9000, w: 900, h: 900 })).first.items.some((i) => i.id === low.id))
   await server.close()
   server = await startServer({ ...options, dbPath: path })
   assert.equal((await join_()).hello.height, 10_000)
+  await server.close()
+  server = await startServer(options)
+})
+
+test('polls: one vote each, which can be moved or taken back', async () => {
+  const a = await join_(await signUp('Abe'))
+  const cookie = await signUp('Bo')
+  const b = await join_(cookie)
+  const poll = (over: object = {}) => sticky({ kind: 'poll', color: '#1C7ED6', text: 'Tea or coffee?', options: ['Tea', 'Coffee', 'Neither'], x: 50, y: 50, w: 360, h: 1, ...over })
+  for (const bad of [{ options: ['Tea'] }, { options: ['Tea', ' tea '] }, { options: Array(7).fill(0).map(String) }, { options: undefined }, { text: ' ' }]) {
+    a.send({ t: 'add', ref: 1, item: poll(bad) })
+    assert.match((await a.next('notice')).text, /doesn’t fit|needs/)
+  }
+  const item = await put(a, poll())
+  assert.deepEqual([item.h, item.votes], [cardHeight(360, item.options), [0, 0, 0]])
+  const vote = async (who: typeof a, option: number) => {
+    who.send({ t: 'vote', id: item.id, option })
+    return (await a.next('patch')).patch.votes
+  }
+  assert.deepEqual(await vote(a, 0), [1, 0, 0])
+  assert.deepEqual(await vote(b, 0), [2, 0, 0])
+  assert.deepEqual(await vote(b, 1), [1, 1, 0])
+  assert.deepEqual((await join_(cookie)).hello.voted, [[item.id, 1]])
+  assert.deepEqual(await vote(b, 1), [1, 0, 0])
+  b.send({ t: 'vote', id: item.id, option: 9 })
+  await b.settle()
+  a.send({ t: 'update', id: item.id, patch: { text: 'Changed after voting' } })
+  assert.equal((await a.next('item')).item.text, 'Tea or coffee?')
+  assert.deepEqual((await join_()).first.items.find((i) => i.id === item.id)!.votes, [1, 0, 0])
+})
+
+test('boards are separate places with people, posts, prompts and corners of their own', async () => {
+  const fan = await signUp('Cy')
+  const cookie = await signUp('Di')
+  const asker = await join_(cookie, undefined, 'startups')
+  const visitor = await join_('')
+  const elsewhere = await join_(fan, undefined, 'music')
+  const boards = async (as = '') => new Map((await get<{ boards: BoardInfo[] }>('boards', as)).boards.map((b) => [b.id, b]))
+  const ask = () => put(asker, sticky({ kind: 'question', color: '#1C7ED6', text: 'Who needs a designer?', x: 100, y: 100, w: 360 }))
+  const first = await ask()
+
+  // It is on that board and nowhere else.
+  assert.ok((await join_('', undefined, 'startups')).first.items.some((i) => i.id === first.id))
+  assert.ok(!(await join_('', undefined, 'music')).first.items.some((i) => i.id === first.id))
+  await visitor.settle()
+  assert.ok(!visitor.log.some((m) => m.t === 'item'))
+  elsewhere.send({ t: 'like', id: first.id, on: true })
+  await elsewhere.settle()
+  assert.deepEqual((await get<Post[]>('posts?board=startups')).map((p) => [p.text, p.likes]), [['Who needs a designer?', 0]])
+  assert.deepEqual(await get<Post[]>('posts?board=music'), [])
+  assert.notEqual(asker.hello.today.prompt, visitor.hello.today.prompt)
+
+  // Joining one, and what has been asked there since the last visit.
+  assert.equal((await post('/api/boards/join', { id: 'startups', on: true })).status, 401)
+  assert.equal((await post('/api/boards/join', { id: 'nope', on: true }, fan)).status, 404)
+  await ok(post('/api/boards/join', { id: 'startups', on: true }, fan))
+  await ask()
+  const startups = (await boards(fan)).get('startups')!
+  assert.deepEqual([startups.members, startups.asked, startups.joined, startups.fresh], [1, 2, true, 1])
+  assert.equal((await boards()).get('startups')!.joined, false)
+  const visit = await join_(fan, undefined, 'startups')
+  assert.equal((await boards(fan)).get('startups')!.fresh, 0)
+
+  // A like reaches its maker on another board. The most liked post comes first when sorted by popularity.
+  const away = await join_(cookie, undefined, 'pets')
+  visit.send({ t: 'like', id: first.id, on: true })
+  assert.equal((await away.next('news')).unread, 1)
+  assert.equal((await get<News[]>('news', cookie))[0].board, 'startups')
+  assert.equal((await get<Post[]>('posts?board=startups&sort=top'))[0].id, first.id)
+  assert.notEqual((await get<Post[]>('posts?board=startups'))[0].id, first.id)
+
+  // One corner on each board.
+  await ok(post('/api/corner/claim?board=startups', spot(), cookie))
+  assert.equal((await post('/api/corner/claim?board=startups', spot({ x: 9000 }), cookie)).status, 409)
+  await ok(post('/api/corner/claim?board=pets', spot({ name: 'Barcelona trip' }), cookie))
+
+  // Search covers every board: words in any order, without accents or capitals, and corners.
+  await put(visit, sticky({ text: 'Itinerary: BARCELÓNA in 3 days', x: 400, y: 100 }))
+  const search = async (q: string) => (await get<Found[]>(`search?q=${encodeURIComponent(q)}`)).map((f) => [f.board, f.kind, f.text])
+  assert.deepEqual(await search('barcelona'), [['pets', 'corner', 'Barcelona trip'], ['startups', 'sticky', 'Itinerary: BARCELÓNA in 3 days']])
+  assert.deepEqual(await search('an itinerary for Barcelona'), [['startups', 'sticky', 'Itinerary: BARCELÓNA in 3 days']])
+  assert.deepEqual([await search('madrid'), await search(' '), await search('%')], [[], [], []])
+  assert.equal((await fetch(`${base()}/api/posts?board=nope`)).status, 404)
+  assert.equal((await fetch(`${base()}/startups`, { redirect: 'manual' })).headers.get('location'), '/#startups')
+
+  // A ban reaches every board, and everything survives a restart.
+  await server.close()
+  server = await startServer(options)
+  assert.equal((await get<Post[]>('posts?board=startups')).length, 3)
+  const mod = await signUp('Mo')
+  await promote('Mo')
+  await ok(post('/api/ban', { userId: first.owner }, mod))
+  assert.deepEqual((await get<Post[]>('posts?board=startups')).map((p) => p.by), ['Cy'])
+  assert.equal((await join_('', undefined, 'pets')).hello.corners.length, 0)
 })

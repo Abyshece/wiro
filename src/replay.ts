@@ -2,6 +2,7 @@ import { TODAY, type Box, type Draft, type Item, type Replay } from '../shared/p
 import { dayName, h, icon, toast } from './dom.ts'
 import { api } from './net.ts'
 import { drawOnto } from './render.ts'
+import { state } from './state.ts'
 import { FONT } from './text.ts'
 
 // Watching a day's page draw itself, and saving that as a video.
@@ -55,10 +56,10 @@ function framed(list: Item[]): Box {
   return { x: (x1 + x2 - w) / 2, y: (y1 + y2 - (w * H) / W) / 2, w, h: (w * H) / W }
 }
 
-export async function openReplay(day: string, wholeBoard = false) {
+export async function openReplay(day: string, wholeBoard = false, board = state.board) {
   let replay: Replay
   try {
-    replay = await api<Replay>(`replay?day=${day}${wholeBoard ? '&scope=board' : ''}`)
+    replay = await api<Replay>(`replay?day=${day}${wholeBoard ? '&scope=board' : ''}`, undefined, board)
   } catch (e) {
     return toast((e as Error).message)
   }
@@ -132,7 +133,7 @@ function play() {
   if (at >= length) at = 0
   last = performance.now()
   const step = (now: number) => {
-    at += (now - last) / 1000
+    at += Math.max(0, now - last) / 1000 // the first frame can have begun before play was pressed
     last = now
     show()
     if (at < length + (recorder ? HOLD : 0)) return void (frame = requestAnimationFrame(step))

@@ -37,6 +37,14 @@ export function wrap(text: string, size: number, width: number): string[] {
 
 export type Layout = { size: number; lines: string[] }
 
+/** The biggest text, up to `size`, that fits a box. */
+export function fitText(text: string, size: number, w: number, h: number, min: number): Layout {
+  for (; ; size *= 0.93) {
+    const lines = wrap(text, size, w)
+    if (lines.length * size * LINE <= h || size < min) return { size, lines }
+  }
+}
+
 /** The biggest text that fits a sticky. */
 export function fitSticky(text: string, w: number): Layout {
   const inner = w * 0.86

@@ -14,8 +14,8 @@ let notify = (_: string) => {}
 export const onNotice = (f: typeof notify) => void (notify = f)
 const offline = () => notify('You’re offline. Reconnecting…')
 
-export function add({ kind, x, y, w, h, color, text, size, points }: Draft, isUndo = false) {
-  const item: Draft = { kind, x, y, w, h, color, text, size, points }
+export function add({ kind, x, y, w, h, color, text, size, points, options }: Draft, isUndo = false) {
+  const item: Draft = { kind, x, y, w, h, color, text, size, points, ...(options && { options }) }
   item.x = Math.min(BOARD.w - w, Math.max(0, x))
   item.y = Math.min(BOARD.h - h, Math.max(0, y))
   const ref = nextRef++
@@ -53,6 +53,13 @@ export function like({ id }: Item) {
   if (!send({ t: 'like', id, on })) return offline()
   if (on) state.liked.add(id)
   else state.liked.delete(id)
+}
+
+/** Votes in a poll. The same option again takes the vote back. */
+export function vote({ id }: Item, option: number) {
+  if (!send({ t: 'vote', id, option })) return offline()
+  if (state.voted.get(id) === option) state.voted.delete(id)
+  else state.voted.set(id, option)
 }
 
 export function undo() {

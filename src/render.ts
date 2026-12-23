@@ -1,4 +1,5 @@
-import { BOARD, PLAZA, type Box, type Corner, type Draft, type Item } from '../shared/protocol.ts'
+import { PLAZA, BOARD, type Box, type Corner, type Draft, type Item } from '../shared/protocol.ts'
+import { drawCard, layoutCard } from './cards.ts'
 import { trace } from './path.ts'
 import { drawPlaza } from './plaza.ts'
 import { selectedItem, state } from './state.ts'
@@ -36,7 +37,7 @@ function layoutOf(item: Draft) {
   const key = `${item.text}|${item.w}|${item.size}|${fontVersion}`
   let l = layouts.get(item)
   if (l?.key !== key) {
-    l = { key, ...(item.kind === 'sticky' ? fitSticky(item.text, item.w) : { size: item.size, lines: wrap(item.text, item.size, item.w) }) }
+    l = { key, ...(item.kind === 'question' || item.kind === 'poll' ? layoutCard(item) : item.kind === 'sticky' ? fitSticky(item.text, item.w) : { size: item.size, lines: wrap(item.text, item.size, item.w) }) }
     layouts.set(item, l)
   }
   return l
@@ -85,7 +86,8 @@ function drawItem(item: Draft) {
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
     ctx.fillText(item.text, x + w / 2, y + h * 0.54)
-  } else {
+  } else if (kind === 'question' || kind === 'poll') drawCard(ctx, item, layoutOf(item), scale)
+  else {
     if (kind === 'sticky') {
       ctx.save()
       ctx.shadowColor = 'rgba(27, 29, 41, 0.2)'
@@ -151,7 +153,7 @@ function drawCorners() {
     outline(c, c.color, false)
   }
   if (state.tool === 'corner') {
-    ctx.fillStyle = 'rgba(63, 91, 246, 0.07)'
+    ctx.fillStyle = 'rgba(63, 91, 246, 0.1)'
     ctx.fillRect(PLAZA.x, PLAZA.y, PLAZA.w, PLAZA.h)
     outline(PLAZA, '#8F9DF0', true)
   }
@@ -211,9 +213,10 @@ function drawCounts() {
   ctx.textAlign = 'left'
   ctx.textBaseline = 'middle'
   for (const item of state.items.values()) {
-    if (!item.likes && !item.replies) continue
+    const replies = item.kind === 'question' ? 0 : item.replies // questions show their own
+    if (!item.likes && !replies) continue
     if (Math.max(item.w, item.h) * state.camera.z < 40 || !overlaps(item, viewBox())) continue
-    const parts = ([[HEART, '#E5484D', item.likes], [BUBBLE, '#5C5F6B', item.replies]] as const).filter((p) => p[2])
+    const parts = ([[HEART, '#E5484D', item.likes], [BUBBLE, '#5C5F6B', replies]] as const).filter((p) => p[2])
     const widths = parts.map((p) => 20 + ctx.measureText(String(p[2])).width)
     const w = widths.reduce((a, b) => a + b, 10)
     const corner = toScreen(item.x + item.w, item.y + item.h)
@@ -287,7 +290,7 @@ document.fonts.load(`500 20px ${FONT}`).then(() => {
   redraw()
 })
 
-export const canResize = (i: Item) => i.owner === state.me?.id && !['pen', 'arrow', 'text'].includes(i.kind)
+export const canResize = (i: Item) => i.owner === state.me?.id && !['pen', 'arrow', 'text', 'question', 'poll'].includes(i.kind)
 
 function render() {
   const [w, h] = [innerWidth * devicePixelRatio, innerHeight * devicePixelRatio].map(Math.round)
@@ -296,7 +299,7 @@ function render() {
   scale = state.camera.z * devicePixelRatio
   drawBackground()
   const view = viewBox()
-  if (overlaps(PLAZA, view)) drawPlaza(ctx)
+  if (state.board && overlaps(PLAZA, view)) drawPlaza(ctx)
   drawCorners()
   for (const item of state.items.values()) if (overlaps(item, view, item.size)) drawItem(item)
   for (const item of state.pending.values()) drawItem(item)

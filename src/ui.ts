@@ -1,31 +1,38 @@
-import { CORNER, EMOJI, INK_COLORS, STICKY_COLORS, overlaps, type Box, type Corner, type CornerPerson, type Report } from '../shared/protocol.ts'
+import { BOARD, CORNER, EMOJI, INK_COLORS, PLAZA, STICKY_COLORS, overlaps, type Box, type Corner, type CornerPerson, type Report } from '../shared/protocol.ts'
 import { like, remember, remove, undo, update } from './actions.ts'
 import { authDialog, openAuth } from './auth.ts'
 import { flyTo, showAll, showBox, zoomTo } from './camera.ts'
-import { attempt, avatar, colored, h, icon, iconButton, toast, toasts } from './dom.ts'
+import { attempt, avatar, h, icon, iconButton, logo, swatches, toast, toasts } from './dom.ts'
 import { SHORTCUTS, canDelete, editItem, select } from './input.ts'
 import { api, reconnect, send } from './net.ts'
 import { loadNews, newsBox, openReplies, repliesDialog } from './replies.ts'
 import { openReplay, replayDialog } from './replay.ts'
+import { boardOf } from '../shared/boards.ts'
+import { askDialog } from './ask.ts'
+import { boardsDialog, openBoards, visit } from './boards.ts'
+import { searchButton, searchDialog } from './search.ts'
+import { postsButton, postsPanel } from './posts.ts'
 import { todayMenu, todayPill } from './today.ts'
 import { redraw, toScreen } from './render.ts'
 import { myCorner, selectedItem, state, type Tool } from './state.ts'
 
-const TOOLS: [Exclude<Tool, 'clear'>, string][] = [
+type Shape = 'rect' | 'ellipse' | 'arrow'
+const SHAPES: [Shape, string][] = [['rect', 'Rectangle'], ['ellipse', 'Ellipse'], ['arrow', 'Arrow']]
+const isShape = (tool: Tool): tool is Shape => SHAPES.some(([s]) => s === tool)
+/** The shape picked last, which the Shapes button goes back to. */
+let shape: Shape = 'rect'
+const TOOLS: [Exclude<Tool, 'clear' | Shape> | 'shapes', string][] = [
   ['select', 'Select and move around'], ['sticky', 'Sticky note'], ['text', 'Text'], ['pen', 'Pen'],
-  ['rect', 'Rectangle'], ['ellipse', 'Ellipse'], ['arrow', 'Arrow'], ['emoji', 'Emoji'], ['corner', 'Your corner'],
+  ['shapes', 'Shapes'], ['emoji', 'Emoji'], ['question', 'Ask a question'], ['poll', 'Make a poll'], ['corner', 'Your corner'],
 ]
 
-const swatches = (colors: string[], current: string, pick: (c: string) => void) =>
-  colors.map((c, i) => colored(h('button', { class: 'swatch', label: `Color ${i + 1}`, 'aria-pressed': c === current, click: () => pick(c) }), c))
-
 // Tools
-const toolButtons = new Map<Tool, HTMLButtonElement>()
+const toolButtons = new Map<Tool | 'shapes', HTMLButtonElement>()
 const options = h('div', { class: 'panel options' })
 const toolbar = h('div', { class: 'panel tools', role: 'toolbar', 'aria-label': 'Tools' })
 for (const [tool, name] of TOOLS) {
-  const key = Object.keys(SHORTCUTS).find((k) => SHORTCUTS[k] === tool)!
-  const b = iconButton(tool, `${name} (${key.toUpperCase()})`, () => setTool(tool))
+  const key = Object.keys(SHORTCUTS).find((k) => SHORTCUTS[k] === (tool === 'shapes' ? 'rect' : tool))!
+  const b = iconButton(tool, `${name} (${key.toUpperCase()})`, () => setTool(tool === 'shapes' ? shape : tool))
   toolButtons.set(tool, b)
   toolbar.append(b)
 }
@@ -35,9 +42,9 @@ export function setTool(tool: Tool) {
   if (tool === 'corner') {
     const mine = myCorner()
     if (mine) return showBox(mine), void openCorner(mine.id)
-    // Far enough out to see past the shared middle.
-    if (state.camera.z > 0.25) zoomTo(0.25)
+    showFreeSpot()
   }
+  if (isShape(tool)) shape = tool
   state.tool = tool
   state.claim = null
   redraw()
@@ -46,12 +53,28 @@ export function setTool(tool: Tool) {
   showOptions()
 }
 
+/** Goes to the nearest place that looks free for a corner. */
+function showFreeSpot() {
+  const { camera } = state
+  const [x, y] = [camera.x + innerWidth / camera.z / 2, camera.y + innerHeight / camera.z / 2]
+  const taken = [PLAZA, ...state.corners.values()]
+  let best: Box | undefined
+  const far = (b: Box) => Math.hypot(b.x + b.w / 2 - x, b.y + b.h / 2 - y)
+  for (let bx = 100; bx < BOARD.w - 900; bx += 300)
+    for (let by = 100; by < BOARD.h - 700; by += 300) {
+      const box = { x: bx, y: by, w: 800, h: 600 }
+      if ((!best || far(box) < far(best)) && !taken.some((t) => overlaps(t, box))) best = box
+    }
+  if (best) flyTo(best.x + best.w / 2, best.y + best.h / 2, 0.25)
+}
+
 function showOptions() {
   const { tool } = state
-  for (const [t, b] of toolButtons) b.setAttribute('aria-pressed', String(t === tool))
+  for (const [t, b] of toolButtons) b.setAttribute('aria-pressed', String(t === (isShape(tool) ? 'shapes' : tool)))
   options.hidden = tool === 'select'
   if (tool === 'select') return
-  if (tool === 'corner') return options.replaceChildren(h('p', {}, 'Click or drag on an empty spot to make it your corner. The blue area is shared by everyone.'))
+  if (tool === 'corner') return options.replaceChildren(h('p', {}, 'Tap or drag on an empty spot to make it your corner. The blue area is shared by everyone.'))
+  if (tool === 'question' || tool === 'poll') return options.replaceChildren(h('p', {}, `Tap where your ${tool} should go.`))
   if (tool === 'clear') return options.replaceChildren(h('p', {}, 'Drag over the area to clean up.'))
   if (tool === 'emoji')
     return options.replaceChildren(
@@ -59,6 +82,7 @@ function showOptions() {
     )
   const key = tool === 'sticky' ? 'stickyColor' : 'inkColor'
   const parts: Node[] = swatches(tool === 'sticky' ? STICKY_COLORS : INK_COLORS, state[key], (c) => ((state[key] = c), showOptions()))
+  if (isShape(tool)) parts.unshift(h('div', { class: 'shapes' }, ...SHAPES.map(([s, name]) => h('button', { class: 'icon', label: name, 'aria-pressed': s === tool, click: () => setTool(s) }, icon(s)))))
   if (tool !== 'sticky' && tool !== 'text')
     parts.push(
       ...([[2, 'Thin'], [4, 'Medium'], [10, 'Thick']] as const).map(([size, label]) => {
@@ -79,7 +103,7 @@ const account = h('div', { class: 'account' })
 
 function shareSpot() {
   const { x, y, z } = state.camera
-  const url = `${location.origin}/#${Math.round(x + innerWidth / z / 2)},${Math.round(y + innerHeight / z / 2)},${Math.round(z * 100)}`
+  const url = `${location.origin}/#${state.board}/${Math.round(x + innerWidth / z / 2)},${Math.round(y + innerHeight / z / 2)},${Math.round(z * 100)}`
   navigator.clipboard.writeText(url).then(() => toast('Link to this spot copied.'), () => toast(url))
 }
 
@@ -139,7 +163,7 @@ function showCornerDialog(...children: Node[]) {
   cornerDialog.replaceChildren(...children)
   if (!cornerDialog.open) cornerDialog.showModal()
 }
-export const cornerLink = (id: number, key: string) => `${location.origin}/#corner-${id}-${key}`
+export const cornerLink = (id: number, key: string) => `${location.origin}/#${state.board}/corner-${id}-${key}`
 
 function cornerForm(title: string, button: string, now: { name: string; open: boolean }, save: (v: { name: string; open: boolean }) => Promise<unknown>) {
   const name = h('input', { id: 'corner-name', required: '', maxlength: CORNER.maxName, value: now.name, placeholder: 'Tea house', autocomplete: 'off' })
@@ -170,10 +194,11 @@ function cornerForm(title: string, button: string, now: { name: string; open: bo
 export function nameCorner(box: Box) {
   showCornerDialog(
     cornerForm('Make this your corner', 'Create corner', { name: '', open: true }, async (v) => {
-      const { id } = await api<{ id: number }>('corner/claim', { ...box, ...v })
+      const corner = await api<Corner>('corner/claim', { ...box, ...v })
+      state.corners.set(corner.id, corner) // the board may only hear of it a moment later
       setTool('select')
       showBox(box)
-      openCorner(id)
+      openCorner(corner.id)
     }),
     h('button', { class: 'plain', click: () => cornerDialog.close() }, 'Pick another spot'),
   )
@@ -226,7 +251,7 @@ export function acceptInvite(id: number, key: string) {
   if (!corner) return toast('That corner is gone.')
   showBox(corner)
   if (!state.me) return openAuth('signup', `${corner.by} invited you to “${corner.name}”`)
-  history.replaceState(null, '', '/')
+  history.replaceState(null, '', `#${state.board}`)
   if (corner.owner !== state.me.id) attempt(api('corner/join', { id, key }), () => toast(`You can draw in “${corner.name}” now.`))
 }
 
@@ -247,14 +272,14 @@ async function openReports() {
       : { ...r.reply, what: 'reply', owner: r.reply.user, ref: { replyId: r.reply.id }, drop: 'reply/delete' }
     const look = () => {
       reportsDialog.close()
-      if ('item' in r && r.day) openReplay(r.day)
-      else if ('w' in it) flyTo(it.x + it.w / 2, it.y + it.h / 2)
+      if ('item' in r && r.day) openReplay(r.day, false, r.board)
+      else if ('w' in it) visit(r.board, it)
     }
     const el = h('li', {},
-      h('div', {}, h('b', {}, it.by), ` · ${it.what} · ${r.count} ${r.count === 1 ? 'report' : 'reports'}${'hidden' in r && r.hidden ? ' · hidden for now' : ''}`, h('p', {}, it.text)),
+      h('div', {}, h('b', {}, it.by), ` · ${it.what} on ${boardOf(r.board)?.name} · ${r.count} ${r.count === 1 ? 'report' : 'reports'}${'hidden' in r && r.hidden ? ' · hidden for now' : ''}`, h('p', {}, it.text)),
       ...('reply' in r ? [] : [h('button', { click: look }, 'Look')]),
-      h('button', { click: () => attempt(api('reports/keep', it.ref), () => el.remove()) }, 'Keep'),
-      h('button', { click: () => attempt(api(it.drop, { ...it.ref, id: it.id }), () => el.remove()) }, 'Delete'),
+      h('button', { click: () => attempt(api('reports/keep', it.ref, r.board), () => el.remove()) }, 'Keep'),
+      h('button', { click: () => attempt(api(it.drop, { ...it.ref, id: it.id }, r.board), () => el.remove()) }, 'Delete'),
       h('button', { class: 'danger', click: () => ban(it) }, 'Ban'),
     )
     return el
@@ -350,14 +375,19 @@ export function placeUi() {
 const offline = h('div', { class: 'panel offline', hidden: '' }, 'Connection lost. Reconnecting…')
 export const showStatus = (online: boolean) => void (offline.hidden = online)
 
-const logo = h('span', { class: 'logo' }, 'wiro')
-logo.prepend(icon('select'))
+const boardButton = h('button', { class: 'name', label: 'Choose another board', click: openBoards })
+export const showBoard = () => {
+  const { icon: picture, name } = boardOf(state.board)!
+  document.title = `${name} · wiro`
+  boardButton.replaceChildren(picture, h('span', {}, name), icon('down'))
+}
+
 document.querySelector('#ui')!.append(
   h('header', {},
-    h('div', { class: 'panel' }, logo, h('span', { class: 'name' }, 'The world’s board'), count),
+    h('div', { class: 'panel' }, logo(), boardButton, count),
     h('div', { class: 'panel' }, faces, h('button', { class: 'share', label: 'Copy a link to this spot', click: shareSpot }, icon('link'), h('span', {}, 'Share')), account),
   ),
-  h('div', { class: 'panel today' }, todayPill),
+  h('div', { class: 'panel today' }, searchButton(), postsButton, todayPill),
   h('nav', {}, h('div', { class: 'stack' }, toolbar, h('div', { class: 'panel tools' }, iconButton('undo', 'Undo (Ctrl+Z)', undo))), options),
   h('div', { class: 'panel zooming' },
     iconButton('fit', 'See the whole board (Shift+1)', showAll),
@@ -365,8 +395,9 @@ document.querySelector('#ui')!.append(
     zoomLabel,
     iconButton('plus', 'Zoom in', () => zoomTo(state.camera.z * 1.25)),
   ),
-  context, joinBar, offline, todayMenu, peopleList, accountMenu, authDialog, reportsDialog, cornerDialog, repliesDialog, replayDialog, toasts,
+  context, joinBar, offline, postsPanel, todayMenu, boardsDialog, searchDialog, askDialog, peopleList, accountMenu, authDialog, reportsDialog, cornerDialog, repliesDialog, replayDialog, toasts,
 )
+boardsDialog.querySelector('ul')!.before(searchButton('Search all boards, like “Barcelona itinerary”'))
 setTool('select')
 showAccount()
 selectionChanged()

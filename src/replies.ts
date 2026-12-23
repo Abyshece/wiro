@@ -1,12 +1,13 @@
 import { MAX_REPLY, type Item, type Kind, type News, type Reply } from '../shared/protocol.ts'
 import { openAuth } from './auth.ts'
-import { flyTo } from './camera.ts'
+import { boardOf } from '../shared/boards.ts'
+import { visit } from './boards.ts'
 import { ago, attempt, h, toast } from './dom.ts'
 import { api } from './net.ts'
 import { openReplay } from './replay.ts'
 import { state } from './state.ts'
 
-const NAMES: Record<Kind, string> = { pen: 'drawing', sticky: 'note', text: 'text', rect: 'shape', ellipse: 'shape', arrow: 'arrow', emoji: 'emoji' }
+const NAMES: Record<Kind, string> = { pen: 'drawing', sticky: 'note', text: 'text', rect: 'shape', ellipse: 'shape', arrow: 'arrow', emoji: 'emoji', question: 'question', poll: 'poll' }
 
 export const repliesDialog = h('dialog', { class: 'sheet replies', 'aria-labelledby': 'replies-title' })
 const list = h('ul')
@@ -15,8 +16,9 @@ repliesDialog.addEventListener('close', () => (shown = null))
 
 export function openReplies(item: Item) {
   shown = item.id
-  const text = h('input', { 'aria-label': 'Your reply', placeholder: 'Say something nice', required: '', maxlength: MAX_REPLY, autocomplete: 'off' })
-  const submit = h('button', { class: 'primary' }, 'Reply')
+  const asked = item.kind === 'question'
+  const text = h('input', { 'aria-label': asked ? 'Your answer' : 'Your reply', placeholder: asked ? 'What do you think?' : 'Say something nice', required: '', maxlength: MAX_REPLY, autocomplete: 'off' })
+  const submit = h('button', { class: 'primary' }, asked ? 'Answer' : 'Reply')
   const form = h('form', {}, text, submit)
   form.addEventListener('submit', async (e) => {
     e.preventDefault()
@@ -30,7 +32,7 @@ export function openReplies(item: Item) {
     h('h2', { id: 'replies-title' }, `${item.by}’s ${NAMES[item.kind]}`),
     ...(item.text && item.kind !== 'emoji' ? [h('p', {}, item.text)] : []),
     list,
-    state.me ? form : h('button', { class: 'primary', click: () => (repliesDialog.close(), openAuth('signup')) }, 'Sign up to reply'),
+    state.me ? form : h('button', { class: 'primary', click: () => (repliesDialog.close(), openAuth('signup')) }, asked ? 'Sign up to answer' : 'Sign up to reply'),
     h('button', { class: 'plain', click: () => repliesDialog.close() }, 'Close'),
   )
   repliesDialog.showModal()
@@ -76,8 +78,8 @@ export async function loadNews(close: () => void) {
   const row = (n: News) => {
     const who = n.others ? `${n.who} and ${n.others} ${n.others === 1 ? 'other' : 'others'}` : n.who
     const thing = `your ${NAMES[n.kind]}${n.words && n.kind !== 'emoji' ? ` “${n.words}”` : ''}`
-    const look = () => (close(), n.day ? void openReplay(n.day) : flyTo(n.box.x + n.box.w / 2, n.box.y + n.box.h / 2))
-    return h('button', { class: n.fresh ? 'two fresh' : 'two', click: look }, h('span', {}, h('b', {}, who), n.reply ? ` on ${thing}: ${n.reply}` : ` liked ${thing}`), h('small', {}, ago(n.at)))
+    const look = () => (close(), n.day ? void openReplay(n.day, false, n.board) : visit(n.board, n.box))
+    return h('button', { class: n.fresh ? 'two fresh' : 'two', click: look }, h('span', {}, h('b', {}, who), n.reply ? ` on ${thing}: ${n.reply}` : ` liked ${thing}`), h('small', {}, `${ago(n.at)} · ${boardOf(n.board)?.name ?? ''}`))
   }
   newsBox.replaceChildren(...(news.length ? news.map(row) : [h('p', {}, 'Likes and replies to your drawings show up here.')]), h('hr'))
 }

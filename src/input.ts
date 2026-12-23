@@ -1,19 +1,20 @@
 import { BOARD, CORNER, MAX_OPAQUE, MAX_POINTS, MAX_SIZE, overlaps, type Box, type Draft, type Item, type Patch } from '../shared/protocol.ts'
-import { add, remember, remove, undo, update } from './actions.ts'
+import { add, remember, remove, undo, update, vote } from './actions.ts'
 import { pan, showAll, zoomTo } from './camera.ts'
 import { edit } from './editor.ts'
 import { send } from './net.ts'
 import { canResize, canvas, cornerTabAt, itemAt, redraw, toWorld } from './render.ts'
+import { partAt } from './cards.ts'
 import { cellAt } from './plaza.ts'
 import { myCorner, selectedItem, state, type Tool } from './state.ts'
 
 type Gesture =
-  /** With a game square, for as long as this could still be a tap on it. */
-  | { do: 'pan'; x?: number; y?: number; cell?: { table: number; cell: number } }
+  /** `tap` is what happens if the pointer lifts before it has moved. */
+  | { do: 'pan'; x: number; y: number; tap?: () => void }
   | { do: 'pen' }
   | { do: 'shape'; x: number; y: number }
   | { do: 'claim'; x: number; y: number }
-  | { do: 'move' | 'resize'; item: Item; before: Item; x: number; y: number; moved: boolean; sent: number }
+  | { do: 'move' | 'resize'; item: Item; before: Item; x: number; y: number; moved: boolean; sent: number; tap?: () => void }
 
 let gesture: Gesture | null = null
 let spaceDown = false
@@ -21,7 +22,7 @@ let lastCursor = 0
 let last = { x: 0, y: 0 }
 const pointers = new Map<number, { x: number; y: number }>()
 
-let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void; openCorner: (id: number) => void; nameCorner: (box: Box) => void; cleanUp: (box: Box) => void; toast: (text: string) => void }
+let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void; openCorner: (id: number) => void; nameCorner: (box: Box) => void; cleanUp: (box: Box) => void; openAsk: (kind: 'question' | 'poll', x: number, y: number) => void; openReplies: (item: Item) => void; toast: (text: string) => void }
 export const onInput = (h: typeof ui) => void (ui = h)
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
@@ -85,14 +86,14 @@ canvas.addEventListener('pointerdown', (e) => {
     return redraw()
   }
   const { x, y } = toWorld(e.clientX, e.clientY)
-  if (e.button === 1 || spaceDown) return void (gesture = { do: 'pan' })
+  if (e.button === 1 || spaceDown) return void (gesture = { do: 'pan', x: e.clientX, y: e.clientY })
   if (e.button !== 0) return
 
   const { tool } = state
   const cell = cellAt(x, y)
   if (cell && tool !== 'corner' && tool !== 'clear') {
     select(null)
-    gesture = { do: 'pan', x: e.clientX, y: e.clientY, cell }
+    gesture = { do: 'pan', x: e.clientX, y: e.clientY, tap: () => (state.me ? void send({ t: 'play', ...cell }) : ui.askToSignUp()) }
     return
   }
   if (tool === 'select') {
@@ -104,8 +105,16 @@ canvas.addEventListener('pointerdown', (e) => {
       return
     }
     const hit = itemAt(x, y)
-    select(hit?.id ?? null)
-    gesture = hit && hit.owner === state.me?.id ? { do: 'move', item: hit, before: { ...hit }, x, y, moved: false, sent: 0 } : { do: 'pan' }
+    const part = hit && partAt(hit, x, y)
+    const tap = part === undefined ? undefined : () => {
+      if (part === 'answers') ui.openReplies(hit!)
+      else if (state.me) vote(hit!, part)
+      else ui.askToSignUp()
+    }
+    select(tap ? null : (hit?.id ?? null))
+    gesture = hit && hit.owner === state.me?.id
+      ? { do: 'move', item: hit, before: { ...hit }, x, y, moved: false, sent: 0, tap }
+      : { do: 'pan', x: e.clientX, y: e.clientY, tap }
     return
   }
   if (!state.me) return ui.askToSignUp()
@@ -119,7 +128,11 @@ canvas.addEventListener('pointerdown', (e) => {
   const closed = [...state.corners.values()].find((c) => !c.can && overlaps(c, { x, y, w: 0, h: 0 }))
   if (closed) return ui.toast(`${closed.by} chooses who can draw in “${closed.name}”.`)
 
-  if (tool === 'sticky') {
+  if (tool === 'question' || tool === 'poll') {
+    e.preventDefault()
+    ui.setTool('select')
+    ui.openAsk(tool, x, y)
+  } else if (tool === 'sticky') {
     e.preventDefault()
     const w = scaled(180, 60, MAX_OPAQUE)
     ui.setTool('select')
@@ -163,8 +176,8 @@ canvas.addEventListener('pointermove', (e) => {
       canvas.style.cursor = sel && onHandle(sel, x, y) ? 'nwse-resize' : cornerTabAt(e.clientX, e.clientY) || cellAt(x, y) || itemAt(x, y) ? 'pointer' : ''
     }
   } else if (gesture.do === 'pan') {
-    if (gesture.cell && Math.hypot(e.clientX - gesture.x!, e.clientY - gesture.y!) < 6) return
-    gesture.cell = undefined
+    if (gesture.tap && Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) < 6) return
+    gesture.tap = undefined
     canvas.style.cursor = 'grabbing'
     pan(e.clientX - last.x, e.clientY - last.y)
   } else if (gesture.do === 'pen') {
@@ -251,10 +264,8 @@ function endPointer(e: PointerEvent) {
   gesture = null
   canvas.style.cursor = ''
   if (!g) return
-  if (g.do === 'pan' && g.cell) {
-    if (state.me) send({ t: 'play', ...g.cell })
-    else ui.askToSignUp()
-  } else if (g.do === 'pen') {
+  if (g.do === 'pan') g.tap?.()
+  else if (g.do === 'pen') {
     finishStroke()
     const { x, y } = toWorld(e.clientX, e.clientY)
     sendCursor(x, y, true)
@@ -268,10 +279,10 @@ function endPointer(e: PointerEvent) {
   } else if (g.do === 'claim') {
     if (state.claim && state.tool === 'corner') ui.nameCorner(state.claim)
     else if (state.claim?.w && state.claim.h) ui.cleanUp(state.claim)
-  } else if (g.do !== 'pan' && g.moved) {
+  } else if (g.moved) {
     remember(g.before)
     sendDrag(g)
-  }
+  } else g.tap?.()
   redraw()
 }
 canvas.addEventListener('pointerup', endPointer)
@@ -299,7 +310,7 @@ canvas.addEventListener('wheel', (e) => {
 }, { passive: false })
 
 export const SHORTCUTS: Record<string, Tool> = {
-  v: 'select', n: 'sticky', t: 'text', p: 'pen', r: 'rect', o: 'ellipse', a: 'arrow', e: 'emoji', c: 'corner',
+  v: 'select', n: 'sticky', t: 'text', p: 'pen', r: 'rect', o: 'ellipse', a: 'arrow', e: 'emoji', q: 'question', l: 'poll', c: 'corner',
 }
 
 addEventListener('keydown', (e) => {

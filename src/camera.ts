@@ -69,9 +69,11 @@ export function flyTo(x: number, y: number, z = Math.max(0.5, state.camera.z)) {
 }
 
 /** How far to zoom so an area fits between the toolbars. */
-const zoomFor = (b: Box) => Math.min(1, (innerWidth - (innerWidth < 700 ? 24 : 160)) / b.w, (innerHeight - 250) / b.h)
-export const showBox = (b: Box) => flyTo(b.x + b.w / 2, b.y + b.h / 2, zoomFor(b))
-export const startAt = (b: Box) => lookAt(b.x + b.w / 2, b.y + b.h / 2, zoomFor(b))
+const zoomFor = (b: Box) => Math.min(1, (innerWidth - state.covered - (innerWidth < 700 ? 24 : 160)) / b.w, (innerHeight - 250) / b.h)
+/** The middle of an area, moved aside for the list of posts. */
+const middle = (b: Box, z = zoomFor(b)) => [b.x + b.w / 2 + state.covered / 2 / z, b.y + b.h / 2, z] as const
+export const showBox = (b: Box) => flyTo(...middle(b))
+export const startAt = (b: Box) => lookAt(...middle(b))
 export const showAll = () => flyTo(BOARD.w / 2, BOARD.h / 2, Math.min((innerWidth - 160) / BOARD.w, (innerHeight - 140) / BOARD.h))
 
 addEventListener('resize', moved)

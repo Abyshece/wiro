@@ -18,6 +18,13 @@ const ICONS = {
   trash: '<path d="M5 7h14M10 7V4.5h4V7M7 7l1 13h8l1-13"/>',
   edit: '<path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 013 3L8 19z"/>',
   today: '<path d="M4 6h16v14H4zM4 10.5h16M8.5 3.5V8M15.5 3.5V8"/>',
+  question: '<path d="M4 4.5h16v12h-8L7.5 20.5v-4H4z"/><path d="M10 8.8a2 2 0 113 1.7c-.7.4-1 .7-1 1.4M12 14v.1"/>',
+  poll: '<path d="M4 5v15M4 7h9M4 12h15M4 17h6"/>',
+  posts: '<path d="M4 5h16v5.5H4zM4 14h16M4 18.5h10"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  down: '<path d="M7 10l5 5 5-5"/>',
+  shapes: '<rect x="3.5" y="3.5" width="11" height="11" rx="1.5"/><circle cx="15" cy="15" r="5.5"/>',
   heart: '<path d="M12 20S4 15 4 9.5A4 4 0 0112 8a4 4 0 018 1.5C20 15 12 20 12 20z"/>',
   reply: '<path d="M4 5h16v11.5h-8.5L7 20.5v-4H4z"/>',
   play: '<path d="M7 4.5v15l12-7.5z"/>',
@@ -45,7 +52,14 @@ export function icon(name: keyof typeof ICONS) {
 }
 export const iconButton = (name: keyof typeof ICONS, label: string, click: () => void) => h('button', { class: 'icon', label, click }, icon(name))
 export const colored = <T extends HTMLElement>(el: T, color: string) => (el.style.setProperty('--c', color), el)
+export const swatches = (colors: string[], current: string, pick: (c: string) => void) =>
+  colors.map((c, i) => colored(h('button', { type: 'button', class: 'swatch', label: `Color ${i + 1}`, 'aria-pressed': c === current, click: () => pick(c) }), c))
 export const avatar = (name: string, color: string) => colored(h('span', { class: 'avatar' }, [...name][0].toUpperCase()), color)
+
+export const logo = () => h('span', { class: 'logo' }, icon('select'), 'wiro')
+
+const PAGES = [['use-cases', 'Use cases'], ['rules', 'Community rules'], ['privacy', 'Privacy policy'], ['terms', 'Terms and conditions']]
+export const pageLinks = () => h('nav', { class: 'pages', 'aria-label': 'About wiro' }, ...PAGES.map(([page, name]) => h('a', { href: `/${page}` }, name)))
 
 // Notices
 export const toasts = h('div', { class: 'toasts', role: 'status', popover: 'manual' })

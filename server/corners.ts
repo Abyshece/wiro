@@ -15,8 +15,8 @@ function cleanName(v: unknown) {
 }
 
 /** Areas of the board that belong to someone. Everyone can see them; the owner decides who draws there. */
-export function createCorners(db: Db) {
-  const all = new Map(db.loadCorners().map((c) => [c.id, c]))
+export function createCorners(db: Db, board: string) {
+  const all = new Map(db.loadCorners(board).map((c) => [c.id, c]))
 
   const mayDraw = (c: StoredCorner, user: number) => {
     if (c.owner === user) return true
@@ -38,17 +38,17 @@ export function createCorners(db: Db) {
     /** The first corner in the way of something this person wants to put here. */
     refusing: (box: Box, user: number) => [...all.values()].find((c) => overlaps(c, box) && !mayDraw(c, user)),
 
-    claim(user: { id: number; name: string }, input: Record<string, unknown>, isTaken: (box: Box) => boolean) {
+    claim(user: { id: number; name: string }, input: Record<string, unknown>, isTaken: (box: Box) => boolean, height: number) {
       const name = cleanName(input.name)
-      const box = cleanBox(input as Partial<Box>)
+      const box = cleanBox(input as Partial<Box>, height)
       if (!box || box.w < CORNER.minW || box.h < CORNER.minH || box.w > CORNER.maxW || box.h > CORNER.maxH)
         throw new HttpError(400, 'That spot doesn’t fit on the board. Try another.')
-      if (ownedBy(user.id)) throw new HttpError(409, 'You already have a corner.')
+      if (ownedBy(user.id)) throw new HttpError(409, 'You already have a corner on this board.')
       if (overlaps(box, PLAZA)) throw new HttpError(409, 'The middle of the board belongs to everyone. Pick a spot further out.')
       if ([...all.values()].some((c) => overlaps(c, box))) throw new HttpError(409, 'That overlaps someone’s corner. Pick another spot.')
       if (isTaken(box)) throw new HttpError(409, 'Someone has already drawn there. Pick an empty spot.')
       const corner = { ...box, name, open: input.open !== false, owner: user.id, by: user.name, key: newKey() }
-      const stored: StoredCorner = { ...corner, id: db.addCorner(corner), people: new Map() }
+      const stored: StoredCorner = { ...corner, id: db.addCorner(corner, board), people: new Map() }
       all.set(stored.id, stored)
       return stored
     },
