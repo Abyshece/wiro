@@ -5,7 +5,7 @@ Open whiteboards for the whole world. Choose one and watch it live. Sign up and 
 - Live cursors, and you see lines appear while people are still drawing them
 - Sticky notes, text, pen, shapes, emoji, **questions** people can answer and **polls** they can vote in
 - **Fourteen boards** to choose from, such as World, Startups & ideas or Study hall, and **one for each of 460 cities**. Join one to see how much has been asked there since you last looked. Link straight to one with `/startups`
-- A list of posts beside each board, and a **search** across all of them
+- **Posts** in a full-height column beside each board: newest, hot, most liked or most commented, with the latest comments under each. And a **search** across all of them
 - Every board starts empty, apart from World, which has **a prompt every day** in the middle, with a fresh page at midnight UTC. Watch any day's page draw itself, and save it as a video
 - On World, also squiggles to finish, and noughts and crosses with whoever is around
 - Double-click something to like it. Comments sit on the board beside what they're about, and can be liked too. There's a list of what happened to your drawings

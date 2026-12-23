@@ -1,7 +1,7 @@
 import type { WebSocket } from 'ws'
 import {
   BOARD, DAILY, INK_COLORS, MAX_HEIGHT, MAX_REPLY, PLAZA, REASONS, SQUIGGLES, TABLES, TODAY, contains, overlaps, plotsOf, tilesOf,
-  type Box, type ClientMessage, type Corner, type Cursor, type Day, type Draft, type Found, type Item, type Me, type Patch, type Post, type Replay, type Reply, type Report, type ServerMessage,
+  type Box, type ClientMessage, type Corner, type Cursor, type Day, type Draft, type Found, type Item, type Me, type Patch, type Post, type Posts, type Replay, type Reply, type Report, type ServerMessage, type Sort,
 } from '../shared/protocol.ts'
 import { plain } from '../shared/cities.ts'
 import { PROMPTS } from '../shared/prompts.ts'
@@ -15,6 +15,7 @@ import { applyPatch, cleanBox, cleanDraft, cleanText } from './validate.ts'
 
 const MAX_ITEMS_PER_USER = 2000
 const DAY = 86_400_000
+const HOUR = 3_600_000
 /** Accounts younger than a day are where most spam comes from. */
 const MAX_ITEMS_FIRST_DAY = 300
 const MAX_COPIES = 3
@@ -451,11 +452,29 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
       return { here: clients.size, asked: asked.length, fresh }
     },
     /** Everything with words in it, newest first or most popular first. */
-    posts: (top: boolean): Post[] =>
-      written()
-        .map(asPost)
-        .sort((a, b) => (top ? popularity(b) - popularity(a) : 0) || b.at - a.at || b.id - a.id)
-        .slice(0, POSTS_LISTED),
+    posts(sort: Sort): Posts {
+      const all = written()
+      const score = {
+        new: () => 0,
+        // What people react to, sinking as it gets older
+        hot: (p: Post) => (popularity(p) + 1) / ((now() - p.at) / HOUR + 2) ** 1.2,
+        liked: (p: Post) => p.likes,
+        commented: (p: Post) => p.replies,
+      }[sort]
+      return {
+        posts: all
+          .map((i) => ({ ...asPost(i), owner: i.owner, color: userColor(i.owner) }))
+          .sort((a, b) => score(b) - score(a) || b.at - a.at || b.id - a.id)
+          .slice(0, POSTS_LISTED)
+          .map((p) => ({ ...p, comments: p.replies ? db.latestReplies(p.id).map(({ by, text, likes }) => ({ by, text, likes })) : [] })),
+        counts: {
+          posts: all.length,
+          questions: all.filter((i) => i.kind === 'question').length,
+          polls: all.filter((i) => i.kind === 'poll').length,
+          comments: all.reduce((n, i) => n + i.replies, 0),
+        },
+      }
+    },
     /** What has all of these words in it. */
     search(words: string[]): Found[] {
       const has = (text: string) => words.every((w) => text.includes(w))

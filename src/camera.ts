@@ -1,4 +1,4 @@
-import { BOARD, PLAZA, tilesOf, type Box } from '../shared/protocol.ts'
+import { BOARD, PLAZA, tilesOf, TODAY, type Box } from '../shared/protocol.ts'
 import { send } from './net.ts'
 import { redraw, toWorld, viewBox } from './render.ts'
 import { dropUnwatched, state } from './state.ts'
@@ -68,6 +68,8 @@ export function flyTo(x: number, y: number, z = Math.max(0.5, state.camera.z)) {
   flight = requestAnimationFrame(step)
 }
 
+/** Today's page with its title, which stands above it. */
+export const PAGE: Box = { ...TODAY, y: TODAY.y - 100, h: TODAY.h + 100 }
 /** How far to zoom so an area fits between the toolbars. */
 const zoomFor = (b: Box, max = 1) => Math.min(max, (innerWidth - state.covered - (innerWidth < 700 ? 24 : 160)) / b.w, (innerHeight - 250) / b.h)
 /** The middle of an area, moved aside for the list of posts. */
@@ -91,6 +93,13 @@ export function enterCorner(b: Box) {
 }
 /** Close enough on something that it stands out, with some of what's around it. Gives x, y and zoom. */
 export const spotFor = (b: Box, room: number) => middle(b, zoomFor({ ...b, w: b.w * room, h: b.h * room }, MAX))
+/** Goes to something with `width` pixels free beside it, for its comments. */
+export function showBeside(b: Box, width: number) {
+  const free = innerWidth - state.covered - 90 - width - 40
+  const z = Math.max(MIN, Math.min(spotFor(b, 1.7)[2], free / b.w))
+  const [x, y] = middle(b, z)
+  flyTo(x + (width / 2 - 35) / z, y, z)
+}
 /** Arrives at something without zooming in on it. */
 export const lookNear = (b: Box) => lookAt(...middle(b, 0.6))
 

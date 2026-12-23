@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { WebSocket } from 'ws'
 import { CORNER, MAX_HEIGHT, PLAZA, SQUIGGLES, TABLES, TODAY, cardHeight, overlaps, plotsOf, type Box, type ClientMessage, type Draft, type Item, type News, type Replay, type Reply, type Report, type ServerMessage } from '../shared/protocol.ts'
-import type { Found, Post } from '../shared/protocol.ts'
+import type { Found, Posts } from '../shared/protocol.ts'
 import type { BoardInfo } from '../shared/boards.ts'
 import { openDb } from '../server/db.ts'
 import { startServer } from '../server/server.ts'
@@ -347,6 +347,23 @@ test('comments can be liked, and reports say why', async () => {
   await ok(like(false, author))
   assert.equal((await read(author)).likes, 0)
 
+  // The list of posts can be ordered, and shows the latest comments.
+  const c = await join_(author, undefined, 'books')
+  const d = await join_(fan, undefined, 'books')
+  const talked = await put(c, sticky({ text: 'Three chapters a night' }))
+  const loved = await put(c, sticky({ kind: 'question', color: '#1C7ED6', text: 'Which book next?', x: 400, y: 100, w: 360 }))
+  const newest = await put(c, sticky({ text: 'Swapping paperbacks', x: 900 }))
+  d.send({ t: 'like', id: loved.id, on: true })
+  await d.settle()
+  for (const text of ['One', 'Two', 'Three']) await ok(post('/api/reply?board=books', { id: talked.id, text }, fan))
+  const list = async (sort: string) => get<Posts>(`posts?board=books&sort=${sort}`)
+  const first = async (sort: string) => (await list(sort)).posts[0].id
+  assert.deepEqual([await first('new'), await first('liked'), await first('commented'), await first('hot')], [newest.id, loved.id, talked.id, talked.id])
+  assert.equal(await first('nonsense'), newest.id)
+  const { counts, posts } = await list('commented')
+  assert.deepEqual(counts, { posts: 3, questions: 1, polls: 0, comments: 3 })
+  assert.deepEqual(posts[0].comments.map((c) => [c.by, c.text]), [['Finch', 'Two'], ['Finch', 'Three']])
+
   a.send({ t: 'report', id: item.id, reason: 'Spam or advertising' })
   await a.settle()
   await ok(post('/api/reply/report?board=art', { id, reason: '<made up>' }, author))
@@ -641,10 +658,11 @@ test('boards are separate places with people, posts, prompts and corners of thei
   assert.ok(!visitor.log.some((m) => m.t === 'item'))
   elsewhere.send({ t: 'like', id: first.id, on: true })
   await elsewhere.settle()
-  assert.deepEqual((await get<Post[]>('posts?board=startups')).map((p) => [p.text, p.likes]), [['Who needs a designer?', 0]])
-  assert.deepEqual(await get<Post[]>('posts?board=music'), [])
+  assert.deepEqual((await get<Posts>('posts?board=startups')).posts.map((p) => [p.text, p.likes]), [['Who needs a designer?', 0]])
+  assert.deepEqual((await get<Posts>('posts?board=music')).posts, [])
   // Only the world has a page in the middle. The others start empty, and people arrive where something was written.
-  assert.ok(asker.hello.today.prompt === '' || visitor.hello.today.prompt === '')
+  assert.ok(visitor.hello.today.prompt)
+  assert.equal(asker.hello.today.prompt, '')
   const fresh = (await join_('', undefined, 'games')).hello
   assert.deepEqual([fresh.today, fresh.games, fresh.start], [{ day: '', prompt: '' }, [], null])
 
@@ -652,6 +670,7 @@ test('boards are separate places with people, posts, prompts and corners of thei
   assert.equal((await post('/api/boards/join', { id: 'startups', on: true })).status, 401)
   assert.equal((await post('/api/boards/join', { id: 'nope', on: true }, fan)).status, 404)
   await ok(post('/api/boards/join', { id: 'startups', on: true }, fan))
+  await new Promise((r) => setTimeout(r, 5)) // or joining and asking can happen in the same millisecond
   await ask()
   const startups = (await boards(fan)).get('startups')!
   assert.deepEqual([startups.members, startups.asked, startups.joined, startups.fresh], [1, 2, true, 1])
@@ -664,16 +683,16 @@ test('boards are separate places with people, posts, prompts and corners of thei
   visit.send({ t: 'like', id: first.id, on: true })
   assert.equal((await away.next('news')).unread, 1)
   assert.equal((await get<News[]>('news', cookie))[0].board, 'startups')
-  assert.equal((await get<Post[]>('posts?board=startups&sort=top'))[0].id, first.id)
-  assert.notEqual((await get<Post[]>('posts?board=startups'))[0].id, first.id)
+  assert.equal((await get<Posts>('posts?board=startups&sort=liked')).posts[0].id, first.id)
+  assert.notEqual((await get<Posts>('posts?board=startups')).posts[0].id, first.id)
 
   // Cities: each has its own board, which appears once someone goes there.
   assert.ok(!(await boards()).has('city-frankfurt'))
   const local = await join_(fan, undefined, 'city-frankfurt')
   await put(local, sticky({ text: 'Best view of the skyline?' }))
   assert.equal((await boards()).get('city-frankfurt')!.here, 1)
-  assert.deepEqual((await get<Post[]>('posts?board=city-frankfurt')).map((p) => p.text), ['Best view of the skyline?'])
-  assert.deepEqual(await get<Post[]>('posts?board=city-berlin'), [])
+  assert.deepEqual((await get<Posts>('posts?board=city-frankfurt')).posts.map((p) => p.text), ['Best view of the skyline?'])
+  assert.deepEqual((await get<Posts>('posts?board=city-berlin')).posts, [])
   assert.equal((await fetch(`${base()}/api/posts?board=city-atlantis`)).status, 404)
   await ok(post('/api/boards/join', { id: 'city-berlin', on: true }, fan))
   assert.equal((await boards(fan)).get('city-berlin')!.joined, true)
@@ -695,11 +714,11 @@ test('boards are separate places with people, posts, prompts and corners of thei
   // A ban reaches every board, and everything survives a restart.
   await server.close()
   server = await startServer(options)
-  assert.equal((await get<Post[]>('posts?board=startups')).length, 3)
+  assert.equal((await get<Posts>('posts?board=startups')).posts.length, 3)
   assert.equal((await boards()).get('city-frankfurt')!.here, 0) // still known, though nobody is there
   const mod = await signUp('Mo')
   await promote('Mo')
   await ok(post('/api/ban', { userId: first.owner }, mod))
-  assert.deepEqual((await get<Post[]>('posts?board=startups')).map((p) => p.by), ['Cy'])
+  assert.deepEqual((await get<Posts>('posts?board=startups')).posts.map((p) => p.by), ['Cy'])
   assert.equal((await join_('', undefined, 'pets')).hello.corners.length, 0)
 })

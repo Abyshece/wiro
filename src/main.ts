@@ -1,9 +1,9 @@
 import '@fontsource-variable/onest'
 import './style.css'
-import { BOARD, PLAZA, TODAY, tilesOf, type ServerMessage } from '../shared/protocol.ts'
+import { BOARD, PLAZA, tilesOf, type ServerMessage } from '../shared/protocol.ts'
 import { confirmAdd, forgetHistory, onNotice } from './actions.ts'
 import { openAuth } from './auth.ts'
-import { flyTo, lookAt, lookNear, startAt, syncView } from './camera.ts'
+import { PAGE, flyTo, lookAt, lookNear, startAt, syncView } from './camera.ts'
 import { toast } from './dom.ts'
 import { placeEditor } from './editor.ts'
 import { onInput, select } from './input.ts'
@@ -12,10 +12,10 @@ import { onRender, redraw } from './render.ts'
 import { putCursor, putItem, sortItems, state } from './state.ts'
 import { openAsk } from './ask.ts'
 import { boardsDialog, openBoards, placeInUrl } from './boards.ts'
-import { postsChanged, showPosts } from './posts.ts'
+import { postChanged, postsChanged, showPosts } from './posts.ts'
 import { showToday } from './today.ts'
 import { closeThread, isShown, openThread, placeThread, repliesChanged } from './replies.ts'
-import { acceptInvite, cleanUp, openCorner, placeUi, selectionChanged, setTool, showAccount, showBoard, showPeople, showStatus, showUnread } from './ui.ts'
+import { acceptInvite, cleanUp, openCorner, placeUi, selectionChanged, setTool, showAccount, showBoard, showMembership, showPeople, showStatus, showUnread } from './ui.ts'
 
 onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, cleanUp, openAsk, openThread, closeThread, toast })
 onNotice(toast)
@@ -45,7 +45,8 @@ function arrive(board: string) {
   leaveBoard()
   setTool('select')
   showBoard()
-  showPosts(true)
+  showPosts()
+  showMembership()
   enter()
 }
 function leaveBoard() {
@@ -74,9 +75,12 @@ function receive(m: ServerMessage) {
       showAccount()
       const place = placeInUrl()
       if (!placed && place?.spot) lookAt(...place.spot)
-      else if (!placed && state.today.day) startAt(TODAY)
+      else if (!placed && state.today.day) startAt(PAGE)
       else if (!placed) lookNear(m.start ?? PLAZA)
-      else showPosts(false)
+      else {
+        showMembership()
+        postsChanged()
+      }
       placed = true
       if (state.found) state.found.from = performance.now() // it only comes into view now
       syncView()
@@ -103,6 +107,7 @@ function receive(m: ServerMessage) {
     case 'patch': {
       const item = state.items.get(m.id)
       if (item) putItem(Object.assign(item, m.patch))
+      postChanged(m.id, m.patch)
       if (m.patch.likes !== undefined && m.id === state.selected) selectionChanged()
       if (m.patch.replies !== undefined) repliesChanged(m.id)
       break

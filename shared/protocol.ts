@@ -70,6 +70,11 @@ export type News = { board: string; item: number; kind: Kind; words: string; box
 
 /** Something to read on a board, for the list of posts. */
 export type Post = Box & { id: number; kind: Kind; by: string; text: string; at: number; likes: number; replies: number; votes: number }
+/** In the list, a post comes with who made it and the latest comments on it. */
+export type Listed = Post & { owner: number; color: string; comments: Pick<Reply, 'by' | 'text' | 'likes'>[] }
+export type Posts = { posts: Listed[]; counts: { posts: number; questions: number; polls: number; comments: number } }
+export const SORTS = ['new', 'hot', 'liked', 'commented'] as const
+export type Sort = (typeof SORTS)[number]
 
 /** A search result. */
 export type Found = Omit<Post, 'kind'> & { board: string; kind: Kind | 'corner' }

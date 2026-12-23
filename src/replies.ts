@@ -1,4 +1,4 @@
-import { MAX_REPLY, type Item, type Kind, type News, type Reply } from '../shared/protocol.ts'
+import { MAX_REPLY, type Box, type Item, type Kind, type News, type Reply } from '../shared/protocol.ts'
 import { openAuth } from './auth.ts'
 import { boardOf } from '../shared/boards.ts'
 import { flyTo } from './camera.ts'
@@ -15,8 +15,10 @@ const NAMES: Record<Kind, string> = { pen: 'drawing', sticky: 'note', text: 'tex
 // Comments sit on the board beside what they're about, and move along with it.
 export const thread = h('section', { class: 'panel thread', 'aria-labelledby': 'thread-title', hidden: '' })
 const list = h('ul')
-const WIDTH = 300
-let shown: Item | null = null
+export const WIDTH = 300
+/** The list of posts can open comments on something that isn't loaded yet. */
+type Subject = Box & Pick<Item, 'id' | 'kind'>
+let shown: Subject | null = null
 
 export const isPhone = () => innerWidth <= 700
 export const isShown = (id: number) => shown?.id === id
@@ -29,7 +31,7 @@ thread.addEventListener('keydown', (e) => {
 })
 
 /** `write` puts the cursor in the text field, for someone who asked to comment. */
-export function openThread(item: Item, write: boolean) {
+export function openThread(item: Subject, write: boolean) {
   shown = item
   const asked = item.kind === 'question'
   const text = h('input', { 'aria-label': asked ? 'Your answer' : 'Your comment', placeholder: asked ? 'What do you think?' : 'Say something nice', required: '', maxlength: MAX_REPLY, autocomplete: 'off' })
@@ -55,7 +57,7 @@ export function openThread(item: Item, write: boolean) {
 }
 
 /** Moves the board up on phones if the comments cover what they're about. */
-function keepInView(item: Item) {
+function keepInView(item: Subject) {
   const { z } = state.camera
   const [top, bottom] = [185, thread.getBoundingClientRect().top - 14]
   const [x, y] = [item.x + item.w / 2, item.y + item.h / 2]

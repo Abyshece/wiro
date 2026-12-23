@@ -1,5 +1,5 @@
-import { TODAY, type Day } from '../shared/protocol.ts'
-import { showBox } from './camera.ts'
+import { type Day } from '../shared/protocol.ts'
+import { PAGE, showBox } from './camera.ts'
 import { dayName, h, icon, toast } from './dom.ts'
 import { api } from './net.ts'
 import { openReplay } from './replay.ts'
@@ -19,7 +19,7 @@ export function showToday() {
 const past = h('div')
 const close = (f: () => void) => () => (todayMenu.hidePopover(), f())
 todayMenu.append(
-  h('button', { click: close(() => showBox(TODAY)) }, icon('pen'), 'Go and draw it'),
+  h('button', { click: close(() => showBox(PAGE)) }, icon('pen'), 'Go and draw it'),
   h('button', { click: close(() => openReplay(state.today.day)) }, icon('play'), 'Watch today’s page draw itself'),
   h('button', { click: close(() => openReplay(state.today.day, true)) }, icon('play'), 'Watch the whole board today'),
   past,

@@ -11,7 +11,7 @@ import { openReport, reportDialog } from './report.ts'
 import { openReplay, replayDialog } from './replay.ts'
 import { boardOf } from '../shared/boards.ts'
 import { askDialog } from './ask.ts'
-import { boardsDialog, homeButton, onChooseCity, openBoards, visit } from './boards.ts'
+import { boardsDialog, homeButton, infoOf, joinButton, loadBoards, onChooseCity, openBoards, visit } from './boards.ts'
 import { citiesDialog, openCities } from './cities.ts'
 import { searchButton, searchDialog } from './search.ts'
 import { postsButton, postsPanel } from './posts.ts'
@@ -360,7 +360,7 @@ export function placeUi() {
   if (!item) return void (context.hidden = true)
   const { x, y } = toScreen(item.x + item.w / 2, item.y)
   const half = context.offsetWidth / 2 + 8
-  const left = Math.min(innerWidth - half, Math.max(half, x))
+  const left = Math.min(innerWidth - state.covered - half, Math.max(half, x))
   const above = y - context.offsetHeight - 16
   const top = above > 70 ? above : Math.min(innerHeight - 130, Math.max(70, toScreen(0, item.y + item.h).y + 16))
   context.style.transform = `translate(${left}px, ${top}px) translateX(-50%)`
@@ -376,9 +376,19 @@ export const showBoard = () => {
   boardButton.replaceChildren(picture, h('span', {}, name), icon('down'))
 }
 
+/** Offers to join the board, until you have. */
+const joining = h('span', { class: 'joining' })
+const showJoin = () => joining.replaceChildren(...(!state.board || infoOf(state.board)?.joined ? [] : [joinButton(state.board, showJoin)]))
+export async function showMembership() {
+  joining.replaceChildren()
+  await loadBoards().catch(() => {}) // the button then asks again
+  showJoin()
+}
+boardsDialog.addEventListener('close', showJoin)
+
 document.querySelector('#ui')!.append(
   h('header', {},
-    h('div', { class: 'panel' }, homeButton(), boardButton, count),
+    h('div', { class: 'panel' }, homeButton(), boardButton, joining, count),
     h('div', { class: 'panel' }, faces, h('button', { class: 'share', label: 'Copy a link to this spot', click: shareSpot }, icon('link'), h('span', {}, 'Share')), account),
   ),
   h('div', { class: 'panel today' }, searchButton(), postsButton, todayPill),

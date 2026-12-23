@@ -1,3 +1,4 @@
+import { SORTS } from '../shared/protocol.ts'
 import type { Board } from './board.ts'
 import type { Boards } from './boards.ts'
 import type { User } from './db.ts'
@@ -23,7 +24,7 @@ export function createApi(boards: Boards): Record<string, PublicAction> {
     'GET boards': (user) => boards.list(user),
     'POST boards/join': signedIn((user, { id, on }) => boards.join(user, id, on === true)),
     'GET search': (_, { q }) => boards.search(q),
-    'GET posts': (_, { sort }, board) => board.posts(sort === 'top'),
+    'GET posts': (_, { sort }, board) => board.posts(SORTS.find((s) => s === sort) ?? 'new'),
     'GET days': (_, __, board) => board.days.list(),
     'GET replay': (_, { day, scope }, board) => board.days.replay(String(day), scope === 'board'),
     'GET replies': (user, { id }, board) => board.social.replies(user, Number(id)),

@@ -1,7 +1,7 @@
 import { BOARDS, CITY_CARD, boardOf, type BoardInfo } from '../shared/boards.ts'
-import { TODAY, type Box, type Me } from '../shared/protocol.ts'
+import { type Box, type Me } from '../shared/protocol.ts'
 import { authDialog, openAuth } from './auth.ts'
-import { flyTo, showBox, spotFor } from './camera.ts'
+import { PAGE, flyTo, showBox, spotFor } from './camera.ts'
 import { attempt, colored, h, logo, pageLinks, toast } from './dom.ts'
 import { api } from './net.ts'
 import { state } from './state.ts'
@@ -28,7 +28,7 @@ export function visit(board: string, b: Box, isCorner = false) {
 
 /** The logo leads to the middle of the world's board. */
 export const homeButton = () => h('button', { class: 'home', label: 'Go to the World board', click: () => {
-  if (state.board === 'world') showBox(TODAY)
+  if (state.board === 'world') showBox(PAGE)
   else location.hash = 'world'
   boardsDialog.close()
 } }, logo())

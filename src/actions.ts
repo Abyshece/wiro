@@ -48,7 +48,7 @@ export function update(item: Item, patch: Patch) {
   return true
 }
 
-export function like({ id }: Item) {
+export function like({ id }: { id: number }) {
   const on = !state.liked.has(id)
   if (!send({ t: 'like', id, on })) return offline()
   if (on) state.liked.add(id)
