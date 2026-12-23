@@ -29,7 +29,8 @@ export function createApi(boards: Boards): Record<string, PublicAction> {
     'GET replies': (user, { id }, board) => board.social.replies(user, Number(id)),
     'POST reply': signedIn((user, { id, text }, board) => board.social.reply(user, Number(id), text)),
     'POST reply/delete': signedIn((user, { id }, board) => board.social.deleteReply(user, Number(id))),
-    'POST reply/report': signedIn((_, { id }, board) => board.social.reportReply(Number(id))),
+    'POST reply/report': signedIn((_, { id, reason }, board) => board.social.reportReply(Number(id), reason)),
+    'POST reply/like': signedIn((user, { id, on }, board) => board.social.likeReply(user, Number(id), on === true)),
     'GET news': signedIn((user, _, board) => board.social.news(user)),
 
     'GET corner': signedIn((user, _, { corner }) => corner.mine(user)),
@@ -39,7 +40,7 @@ export function createApi(boards: Boards): Record<string, PublicAction> {
     'POST corner/block': signedIn((user, { id }, { corner }) => corner.block(user, Number(id))),
     'POST corner/forget': signedIn((user, { id }, { corner }) => corner.forget(user, Number(id))),
     'POST corner/give-up': signedIn((user, { id }, { corner }) => corner.giveUp(user, Number(id))),
-    'POST corner/report': signedIn((user, { id }, { corner }) => corner.report(user, Number(id))),
+    'POST corner/report': signedIn((user, { id, reason }, { corner }) => corner.report(user, Number(id), reason)),
 
     'GET reports': moderator(() => boards.reports()),
     'POST reports/keep': moderator((_, input, board) => board.keep(input)),

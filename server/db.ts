@@ -9,9 +9,10 @@ export type User = { id: number; name: string; admin: number; banned: number; pa
 const ITEM = `SELECT i.id, i.owner, i.data, i.created AS at, u.name AS by,
   (SELECT COUNT(*) FROM likes WHERE item_id = i.id) AS likes, (SELECT COUNT(*) FROM replies WHERE item_id = i.id) AS replies
   FROM items i JOIN users u ON u.id = i.owner`
-const REPLY = 'SELECT r.id, r.item_id AS item, r.user_id AS user, u.name AS by, r.text, r.at FROM replies r JOIN users u ON u.id = r.user_id'
+const REPLY = 'SELECT r.id, r.item_id AS item, r.user_id AS user, u.name AS by, r.text, r.at, (SELECT COUNT(*) FROM reply_likes WHERE reply_id = r.id) AS likes FROM replies r JOIN users u ON u.id = r.user_id'
 type ItemRow = Omit<Item, keyof Draft> & { data: string }
-type StoredReply = Omit<Reply, 'canDelete'>
+type StoredReply = Omit<Reply, 'canDelete' | 'liked'>
+const split = (reasons: string | null) => reasons?.split(',') ?? []
 
 export function openDb(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
@@ -143,6 +144,21 @@ export function openDb(path: string) {
       PRAGMA user_version = 3;
       COMMIT;
     `)
+  if (version < 4)
+    db.exec(`
+      BEGIN;
+      ALTER TABLE reports ADD COLUMN reason TEXT;
+      ALTER TABLE corner_reports ADD COLUMN reason TEXT;
+      ALTER TABLE replies ADD COLUMN reason TEXT;
+      CREATE TABLE reply_likes (
+        reply_id INTEGER NOT NULL REFERENCES replies(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        PRIMARY KEY (reply_id, user_id)
+      );
+      CREATE INDEX reply_likes_user ON reply_likes (user_id);
+      PRAGMA user_version = 4;
+      COMMIT;
+    `)
 
   const nameKey = (name: string) => name.normalize('NFKC').toLowerCase()
   const q = {
@@ -167,6 +183,10 @@ export function openDb(path: string) {
     archive: db.prepare('UPDATE items SET archived = ? WHERE id = ?'),
     dropOwned: db.prepare('DELETE FROM items WHERE owner = ?'),
     dropLikes: db.prepare('DELETE FROM likes WHERE user_id = ?'),
+    dropReplyLikes: db.prepare('DELETE FROM reply_likes WHERE user_id = ?'),
+    likeReply: db.prepare('INSERT INTO reply_likes VALUES (?, ?) ON CONFLICT DO NOTHING'),
+    unlikeReply: db.prepare('DELETE FROM reply_likes WHERE reply_id = ? AND user_id = ?'),
+    likedReplies: db.prepare('SELECT l.reply_id AS id FROM reply_likes l JOIN replies r ON r.id = l.reply_id WHERE l.user_id = ? AND r.item_id = ?'),
     dropReplies: db.prepare('DELETE FROM replies WHERE user_id = ?'),
     startDay: db.prepare('INSERT INTO days VALUES (?, ?, ?) ON CONFLICT DO NOTHING'),
     days: db.prepare('SELECT d.day, d.prompt, (SELECT COUNT(*) FROM items i WHERE i.board = d.board AND i.archived = d.day) AS count FROM days d WHERE d.board = ? ORDER BY d.day DESC LIMIT 60'),
@@ -190,11 +210,11 @@ export function openDb(path: string) {
     counts: db.prepare('SELECT (SELECT COUNT(*) FROM likes WHERE item_id = ?1) AS likes, (SELECT COUNT(*) FROM replies WHERE item_id = ?1) AS replies'),
     replies: db.prepare(`${REPLY} WHERE r.item_id = ? ORDER BY r.id LIMIT 200`),
     reply: db.prepare(`${REPLY} WHERE r.id = ?`),
-    reportedReplies: db.prepare(`${REPLY} WHERE r.reported = 1 ORDER BY r.id LIMIT 100`),
+    reportedReplies: db.prepare(`${REPLY.replace('SELECT', 'SELECT r.reason,')} WHERE r.reported = 1 ORDER BY r.id LIMIT 100`),
     repliesBy: db.prepare('SELECT COUNT(*) AS total, SUM(text = ? COLLATE NOCASE) AS same FROM replies WHERE user_id = ?'),
     addReply: db.prepare('INSERT INTO replies (item_id, user_id, text, at) VALUES (?, ?, ?, ?)'),
     dropReply: db.prepare('DELETE FROM replies WHERE id = ?'),
-    reportReply: db.prepare('UPDATE replies SET reported = 1 WHERE id = ? AND reported = 0'),
+    reportReply: db.prepare('UPDATE replies SET reported = 1, reason = ? WHERE id = ? AND reported = 0'),
     keepReply: db.prepare('UPDATE replies SET reported = -1 WHERE id = ?'),
     likeNews: db.prepare(`SELECT i.board, i.id, i.data, i.archived, MAX(l.at) AS at, COUNT(*) - 1 AS others, u.name AS who, NULL AS reply
       FROM likes l JOIN items i ON i.id = l.item_id JOIN users u ON u.id = l.user_id
@@ -210,8 +230,8 @@ export function openDb(path: string) {
     readAt: db.prepare('SELECT read_at FROM users WHERE id = ?'),
     putItem: db.prepare('INSERT INTO items (id, owner, created, data, board) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data'),
     dropItem: db.prepare('DELETE FROM items WHERE id = ?'),
-    report: db.prepare('INSERT INTO reports (item_id, reporter, trusted) VALUES (?, ?, ?) ON CONFLICT DO NOTHING'),
-    reports: db.prepare('SELECT item_id AS id, COUNT(*) AS count, SUM(trusted) AS trusted FROM reports WHERE dismissed = 0 GROUP BY item_id ORDER BY count DESC'),
+    report: db.prepare('INSERT INTO reports (item_id, reporter, trusted, reason) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING'),
+    reports: db.prepare('SELECT item_id AS id, COUNT(*) AS count, SUM(trusted) AS trusted, GROUP_CONCAT(DISTINCT reason) AS reasons FROM reports WHERE dismissed = 0 GROUP BY item_id ORDER BY count DESC'),
     trusted: db.prepare('SELECT COUNT(*) AS n FROM reports WHERE item_id = ? AND trusted = 1 AND dismissed = 0'),
     dismiss: db.prepare('UPDATE reports SET dismissed = 1 WHERE item_id = ?'),
     byId: db.prepare('SELECT * FROM users WHERE id = ?'),
@@ -222,8 +242,8 @@ export function openDb(path: string) {
     dropCorner: db.prepare('DELETE FROM corners WHERE id = ?'),
     setPerson: db.prepare('INSERT INTO corner_people VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET blocked = excluded.blocked'),
     dropPerson: db.prepare('DELETE FROM corner_people WHERE corner_id = ? AND user_id = ?'),
-    reportCorner: db.prepare('INSERT INTO corner_reports (corner_id, reporter) VALUES (?, ?) ON CONFLICT DO NOTHING'),
-    cornerReports: db.prepare('SELECT corner_id AS id, COUNT(*) AS count FROM corner_reports WHERE dismissed = 0 GROUP BY corner_id ORDER BY count DESC'),
+    reportCorner: db.prepare('INSERT INTO corner_reports (corner_id, reporter, reason) VALUES (?, ?, ?) ON CONFLICT DO NOTHING'),
+    cornerReports: db.prepare('SELECT corner_id AS id, COUNT(*) AS count, GROUP_CONCAT(DISTINCT reason) AS reasons FROM corner_reports WHERE dismissed = 0 GROUP BY corner_id ORDER BY count DESC'),
     dismissCorner: db.prepare('UPDATE corner_reports SET dismissed = 1 WHERE corner_id = ?'),
   }
   q.dropExpired.run(Date.now())
@@ -293,7 +313,7 @@ export function openDb(path: string) {
     },
     /** Everything someone ever made or said, past days included. */
     wipe(user: number) {
-      for (const drop of [q.dropLikes, q.dropVotes, q.dropMember]) drop.run(user)
+      for (const drop of [q.dropLikes, q.dropReplyLikes, q.dropVotes, q.dropMember]) drop.run(user)
       q.dropReplies.run(user)
       q.dropOwned.run(user)
     },
@@ -324,9 +344,11 @@ export function openDb(path: string) {
     repliesBy: (user: number, text: string) => q.repliesBy.get(text, user) as { total: number; same: number | null },
     addReply: (item: number, user: number, text: string, at: number) => void q.addReply.run(item, user, text, at),
     dropReply: (id: number) => void q.dropReply.run(id),
-    reportReply: (id: number) => void q.reportReply.run(id),
+    setReplyLike: (id: number, user: number, on: boolean) => void (on ? q.likeReply : q.unlikeReply).run(id, user),
+    likedReplies: (user: number, item: number) => new Set((q.likedReplies.all(user, item) as { id: number }[]).map((r) => r.id)),
+    reportReply: (id: number, reason: string) => void q.reportReply.run(reason, id),
     keepReply: (id: number) => void q.keepReply.run(id),
-    reportedReplies: () => q.reportedReplies.all() as StoredReply[],
+    reportedReplies: () => (q.reportedReplies.all() as (StoredReply & { reason: string | null })[]).map(({ reason, ...reply }) => ({ reply, reasons: split(reason) })),
     unread: (user: number) => (q.unread.get(user) as { n: number }).n,
     markRead: (user: number, at: number) => void q.markRead.run(at, user),
     news(user: number): News[] {
@@ -343,11 +365,11 @@ export function openDb(path: string) {
 
     userById: (id: number) => q.byId.get(id) as User | undefined,
     /** Returns how many trusted people have now reported it. */
-    report(item: number, user: number, trusted: boolean) {
-      q.report.run(item, user, Number(trusted))
+    report(item: number, user: number, trusted: boolean, reason: string) {
+      q.report.run(item, user, Number(trusted), reason)
       return (q.trusted.get(item) as { n: number }).n
     },
-    reports: () => q.reports.all() as { id: number; count: number; trusted: number }[],
+    reports: () => (q.reports.all() as { id: number; count: number; trusted: number; reasons: string | null }[]).map((r) => ({ ...r, reasons: split(r.reasons) })),
     /** Keeps the rows, so the same people can't report the same thing again. */
     dismissReports: (item: number) => void q.dismiss.run(item),
 
@@ -365,8 +387,8 @@ export function openDb(path: string) {
     dropCorner: (id: number) => void q.dropCorner.run(id),
     setCornerPerson: (corner: number, user: number, blocked: boolean) => void q.setPerson.run(corner, user, Number(blocked)),
     dropCornerPerson: (corner: number, user: number) => void q.dropPerson.run(corner, user),
-    reportCorner: (corner: number, user: number) => void q.reportCorner.run(corner, user),
-    cornerReports: () => q.cornerReports.all() as { id: number; count: number }[],
+    reportCorner: (corner: number, user: number, reason: string) => void q.reportCorner.run(corner, user, reason),
+    cornerReports: () => (q.cornerReports.all() as { id: number; count: number; reasons: string | null }[]).map((r) => ({ ...r, reasons: split(r.reasons) })),
     dismissCornerReports: (corner: number) => void q.dismissCorner.run(corner),
     close: () => db.close(),
   }

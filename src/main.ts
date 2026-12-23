@@ -1,9 +1,9 @@
 import '@fontsource-variable/onest'
 import './style.css'
-import { BOARD, TODAY, tilesOf, type ServerMessage } from '../shared/protocol.ts'
+import { BOARD, PLAZA, TODAY, tilesOf, type ServerMessage } from '../shared/protocol.ts'
 import { confirmAdd, forgetHistory, onNotice } from './actions.ts'
 import { openAuth } from './auth.ts'
-import { flyTo, lookAt, startAt, syncView } from './camera.ts'
+import { flyTo, lookAt, lookNear, startAt, syncView } from './camera.ts'
 import { toast } from './dom.ts'
 import { placeEditor } from './editor.ts'
 import { onInput, select } from './input.ts'
@@ -14,13 +14,14 @@ import { openAsk } from './ask.ts'
 import { boardsDialog, openBoards, placeInUrl } from './boards.ts'
 import { postsChanged, showPosts } from './posts.ts'
 import { showToday } from './today.ts'
-import { openReplies, repliesChanged } from './replies.ts'
+import { closeThread, isShown, openThread, placeThread, repliesChanged } from './replies.ts'
 import { acceptInvite, cleanUp, openCorner, placeUi, selectionChanged, setTool, showAccount, showBoard, showPeople, showStatus, showUnread } from './ui.ts'
 
-onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, cleanUp, openAsk, openReplies, toast })
+onInput({ setTool, selectionChanged, askToSignUp: () => openAuth('signup'), openCorner, cleanUp, openAsk, openThread, closeThread, toast })
 onNotice(toast)
 onRender(() => {
   placeUi()
+  placeThread()
   placeEditor()
 })
 
@@ -40,6 +41,7 @@ function arrive(board: string) {
   state.board = board
   placed = false
   forgetHistory()
+  state.today = { day: '', prompt: '' }
   leaveBoard()
   setTool('select')
   showBoard()
@@ -49,6 +51,7 @@ function arrive(board: string) {
 function leaveBoard() {
   for (const known of [state.items, state.cursors, state.pending, state.tiles, state.corners, state.games]) known.clear()
   select(null)
+  closeThread()
 }
 
 function receive(m: ServerMessage) {
@@ -71,9 +74,11 @@ function receive(m: ServerMessage) {
       showAccount()
       const place = placeInUrl()
       if (!placed && place?.spot) lookAt(...place.spot)
-      else if (!placed) startAt(TODAY)
+      else if (!placed && state.today.day) startAt(TODAY)
+      else if (!placed) lookNear(m.start ?? PLAZA)
       else showPosts(false)
       placed = true
+      if (state.found) state.found.from = performance.now() // it only comes into view now
       syncView()
       if (place?.invite) acceptInvite(place.invite.id, place.invite.key)
       break
@@ -104,6 +109,7 @@ function receive(m: ServerMessage) {
     }
     case 'removed':
       for (const id of m.ids) state.items.delete(id)
+      if (m.ids.some(isShown)) closeThread()
       if (state.selected !== null && !state.items.has(state.selected)) select(null)
       break
     case 'cursors':

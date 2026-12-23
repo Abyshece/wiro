@@ -10,7 +10,11 @@ import { state } from './state.ts'
 export const todayPill = h('button', { popovertarget: 'today', label: 'Today’s prompt and past days' })
 export const todayMenu = h('div', { class: 'panel menu', id: 'today', popover: 'auto' })
 
-export const showToday = () => todayPill.replaceChildren(icon('today'), h('span', {}, h('small', {}, 'Today: '), state.today.prompt))
+/** Only the world's board has a prompt. */
+export function showToday() {
+  todayPill.hidden = !state.today.day
+  todayPill.replaceChildren(icon('today'), h('span', {}, h('small', {}, 'Today: '), state.today.prompt))
+}
 
 const past = h('div')
 const close = (f: () => void) => () => (todayMenu.hidePopover(), f())

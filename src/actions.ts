@@ -55,6 +55,11 @@ export function like({ id }: Item) {
   else state.liked.delete(id)
 }
 
+/** Likes something, and leaves it at that if it's liked already. */
+export function likeOnce(item: Item) {
+  if (!state.liked.has(item.id)) like(item)
+}
+
 /** Votes in a poll. The same option again takes the vote back. */
 export function vote({ id }: Item, option: number) {
   if (!send({ t: 'vote', id, option })) return offline()

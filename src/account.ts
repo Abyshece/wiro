@@ -25,7 +25,7 @@ export function openAccount(name: string) {
   const error = h('p', { class: 'error', role: 'alert' })
   const renew = h('button', { class: 'primary' }, 'Get a new recovery code')
   const erase = h('button', { class: 'danger' }, 'Delete my account')
-  const warning = h('p', { hidden: '' }, 'This deletes your account and everything you made on every board: drawings, posts, replies, votes and corners. It can’t be undone.')
+  const warning = h('p', { hidden: '' }, 'This deletes your account and everything you made on every board: drawings, posts, comments, votes and corners. It can’t be undone.')
   const form = h('form', {},
     h('h2', { id: 'account-title' }, 'Account settings'),
     h('input', { type: 'text', autocomplete: 'username', value: name, hidden: '' }), // for password managers

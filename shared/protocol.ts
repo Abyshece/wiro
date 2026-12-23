@@ -59,10 +59,12 @@ export function plotsOf(height: number): Box[] {
 export const PLAZA: Box = { x: 4800, y: 3300, w: 2400, h: 1450 }
 
 /** `hidden` things have been reported often enough to be off the board until a moderator decides. */
-export type Report = { board: string; count: number } & ({ item: Item; hidden: boolean; day: string | null } | { corner: Corner } | { reply: Reply })
+export type Report = { board: string; count: number; reasons: string[] } & ({ item: Item; hidden: boolean; day: string | null } | { corner: Corner } | { reply: Reply })
+
+export const REASONS = ['Spam or advertising', 'Hate or harassment', 'Sexual or violent', 'Someone’s private details', 'A scam or something illegal', 'Something else']
 
 export const MAX_REPLY = 200
-export type Reply = { id: number; item: number; user: number; by: string; text: string; at: number; canDelete: boolean }
+export type Reply = { id: number; item: number; user: number; by: string; text: string; at: number; likes: number; liked: boolean; canDelete: boolean }
 /** Something that happened to your drawing. `day` is set when it has moved to a past day's prompt. */
 export type News = { board: string; item: number; kind: Kind; words: string; box: Box; day: string | null; who: string; others: number; reply: string | null; at: number; fresh: boolean }
 
@@ -74,6 +76,8 @@ export type Found = Omit<Post, 'kind'> & { board: string; kind: Kind | 'corner' 
 
 export type Day = { day: string; prompt: string }
 export type Replay = Day & { items: Item[] }
+/** Only the world's board has the things below. The others start empty. */
+export const DAILY = 'world'
 /** The prompt's area, and boxes that all start with the same squiggle. Both start fresh every day. */
 export const TODAY: Box = { x: 5250, y: 3450, w: 1500, h: 1050 }
 export const SQUIGGLES: Box[] = [3450, 3805, 4160].map((y) => ({ x: 4830, y, w: 340, h: 340 }))
@@ -92,13 +96,13 @@ export type ClientMessage =
   | { t: 'add'; ref: number; item: Draft }
   | { t: 'update'; id: number; patch: Patch }
   | { t: 'remove'; id: number }
-  | { t: 'report'; id: number }
+  | { t: 'report'; id: number; reason: string }
   | { t: 'like'; id: number; on: boolean }
   | { t: 'vote'; id: number; option: number }
   | { t: 'play'; table: number; cell: number }
 
 export type ServerMessage =
-  | { t: 'hello'; me: Me | null; cid: number; corners: Corner[]; today: Day; games: Game[]; height: number; liked: number[]; voted: [item: number, option: number][]; unread: number }
+  | { t: 'hello'; me: Me | null; cid: number; corners: Corner[]; today: Day; games: Game[]; height: number; start: Box | null; liked: number[]; voted: [item: number, option: number][]; unread: number }
   | { t: 'today'; today: Day }
   | { t: 'game'; game: Game }
   | { t: 'grow'; height: number }

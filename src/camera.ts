@@ -89,7 +89,9 @@ export function enterCorner(b: Box) {
   const top = Math.max(small ? 180 : 110, (innerHeight - b.h * MAX) / 2)
   flyTo(b.x + (innerWidth / 2 - left) / MAX, b.y + (innerHeight / 2 - top) / MAX, MAX)
 }
-/** The least zoom at which something this big can be read. */
-export const closeUp = (b: Box) => (b.w < 180 ? Math.min(MAX, 180 / b.w) : 0.5)
+/** Close enough on something that it stands out, with some of what's around it. Gives x, y and zoom. */
+export const spotFor = (b: Box, room: number) => middle(b, zoomFor({ ...b, w: b.w * room, h: b.h * room }, MAX))
+/** Arrives at something without zooming in on it. */
+export const lookNear = (b: Box) => lookAt(...middle(b, 0.6))
 
 addEventListener('resize', moved)

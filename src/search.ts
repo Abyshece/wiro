@@ -34,7 +34,7 @@ const boardRow = ({ id, icon: picture, name, hint }: NonNullable<ReturnType<type
   h('li', {}, h('button', { click: () => ((location.hash = id), leave()) }, h('span', { class: 'asked' }, `${picture} ${name}`), h('small', {}, hint)))
 const row = (f: Found) => {
   const { icon: picture, name } = boardOf(f.board)!
-  return h('li', {}, h('button', { click: () => (visit(f.board, f, f.kind === 'corner' ? 2 : undefined), leave()) },
+  return h('li', {}, h('button', { click: () => (visit(f.board, f, f.kind === 'corner'), leave()) },
     h('small', {}, `${picture} ${name} · ${f.by}${f.kind === 'corner' ? '’s corner' : ` · ${ago(f.at)}`}`),
     h('span', { class: f.kind === 'question' || f.kind === 'poll' || f.kind === 'corner' ? 'asked' : '' }, f.text),
     factsOf(f),

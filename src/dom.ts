@@ -85,6 +85,14 @@ export function toast(text: string) {
   toasts.showPopover()
   setTimeout(() => el.remove(), 4000)
 }
+/** A heart that floats up from where something was liked. */
+export function burst(x: number, y: number) {
+  const el = h('span', { class: 'burst', 'aria-hidden': true }, icon('heart'))
+  el.style.left = `${x}px`
+  el.style.top = `${y}px`
+  el.addEventListener('animationend', () => el.remove())
+  document.body.append(el)
+}
 export const attempt = (work: Promise<unknown>, done: () => void) => work.then(done, (e) => toast(e.message))
 
 export function ago(at: number) {

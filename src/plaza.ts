@@ -1,10 +1,9 @@
 import { SQUIGGLES, TABLES, TODAY, type Box, type Game } from '../shared/protocol.ts'
-import { boardOf } from '../shared/boards.ts'
 import { trace } from './path.ts'
 import { state } from './state.ts'
 import { FONT } from './text.ts'
 
-// The middle of every board: today's prompt, squiggles to finish and the game tables.
+// The middle of the world's board: today's prompt, squiggles to finish and the game tables.
 
 const INK = '#1C1C1E'
 const SOFT = '#5C5F6B'
@@ -37,6 +36,7 @@ function status({ players, winner, cells }: Game) {
 
 /** The square of a game table under a point. */
 export function cellAt(x: number, y: number) {
+  if (!state.today.day) return
   const table = TABLES.findIndex((t) => x >= t.x && x < t.x + t.w && y >= t.y && y < t.y + t.h)
   if (table < 0) return
   const t = TABLES[table]
@@ -111,7 +111,6 @@ export function drawPlaza(ctx: CanvasRenderingContext2D) {
   })
 
   const middle = TODAY.x + TODAY.w / 2
-  const { id, name, hint } = boardOf(state.board)!
-  write(ctx, id === 'world' ? 'wiro' : name, middle, TODAY.y + TODAY.h + 150, '800 150px', '#DEDEE3', 'center')
-  write(ctx, id === 'world' ? 'One open board for the whole world' : hint, middle, TODAY.y + TODAY.h + 215, '600 34px', '#A9ABB4', 'center')
+  write(ctx, 'wiro', middle, TODAY.y + TODAY.h + 150, '800 150px', '#DEDEE3', 'center')
+  write(ctx, 'One open board for the whole world', middle, TODAY.y + TODAY.h + 215, '600 34px', '#A9ABB4', 'center')
 }

@@ -8,7 +8,14 @@ const TITLES = { signup: 'Join the board', login: 'Welcome back', reset: 'Set a 
 const BUTTONS = { signup: 'Sign up', login: 'Log in', reset: 'Save and log in' }
 
 export const authDialog = h('dialog', { class: 'auth', 'aria-labelledby': 'auth-title' })
-export function openAuth(mode: Mode, title = TITLES[mode], typed = '') {
+type Options = {
+  title?: string
+  /** A name that was already typed. */
+  typed?: string
+  /** What the person was doing, to carry on with once they're in. */
+  then?: () => void
+}
+export function openAuth(mode: Mode, { title = TITLES[mode], typed = '', then }: Options = {}) {
   const joining = mode === 'signup'
   const fresh = mode !== 'login'
   const name = h('input', { name: 'name', autocomplete: 'username', required: '', maxlength: 20, autocapitalize: 'off', spellcheck: 'false', value: typed })
@@ -16,7 +23,7 @@ export function openAuth(mode: Mode, title = TITLES[mode], typed = '') {
   const password = h('input', { name: 'password', type: 'password', autocomplete: fresh ? 'new-password' : 'current-password', required: '', minlength: fresh ? 8 : 1, maxlength: 200 })
   const error = h('p', { class: 'error', role: 'alert' })
   const submit = h('button', { class: 'primary' }, BUTTONS[mode])
-  const go = (to: Mode, text: string) => h('button', { type: 'button', class: 'plain', click: () => openAuth(to, undefined, name.value) }, text)
+  const go = (to: Mode, text: string) => h('button', { type: 'button', class: 'plain', click: () => openAuth(to, { typed: name.value, then }) }, text)
   const form = h('form', {},
     h('h2', { id: 'auth-title' }, title),
     h('label', {}, 'Name', name, ...(joining ? [h('small', {}, 'Everyone sees this next to your cursor.')] : [])),
@@ -36,6 +43,7 @@ export function openAuth(mode: Mode, title = TITLES[mode], typed = '') {
       const done = await api<{ code?: string }>(mode, { name: name.value.trim(), password: password.value, ...(mode === 'reset' && { code: code.value }) })
       authDialog.close()
       reconnect()
+      then?.()
       if (done.code) showRecovery(done.code)
     } catch (err) {
       error.textContent = (err as Error).message

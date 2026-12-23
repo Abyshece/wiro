@@ -142,7 +142,7 @@ test('moderators see reports and can ban, which wipes the account’s work', asy
   const reporter = await join_(await signUp('Hal'))
   const item = await put(troll, sticky({ text: 'nasty' }))
   await put(troll, sticky())
-  reporter.send({ t: 'report', id: item.id })
+  reporter.send({ t: 'report', id: item.id, reason: 'Hate or harassment' })
   assert.match((await reporter.next('notice')).text, /Reported/)
 
   assert.equal((await post('/api/ban', { userId: item.owner }, modCookie)).status, 403)
@@ -326,6 +326,42 @@ test('a forgotten password: the recovery code sets a new one, once', async () =>
   assert.equal((await reset({ code: next })).status, 401)
 })
 
+test('comments can be liked, and reports say why', async () => {
+  const author = await signUp('Wren')
+  const fan = await signUp('Finch')
+  const a = await join_(author, undefined, 'art')
+  const item = await put(a, sticky({ text: 'My first sketch' }))
+  assert.deepEqual((await join_('', undefined, 'art')).hello.start, { x: 100, y: 100, w: 200, h: 200 })
+  await ok(post('/api/reply?board=art', { id: item.id, text: 'Lovely lines' }, fan))
+  const read = async (cookie = '') => (await get<Reply[]>(`replies?board=art&id=${item.id}`, cookie))[0]
+  const { id } = await read()
+  const like = (on: boolean, cookie: string) => post('/api/reply/like?board=art', { id, on }, cookie)
+  assert.equal((await like(true, '')).status, 401)
+  assert.equal((await like(true, fan)).status, 400, 'their own')
+  await a.settle()
+  a.log.length = 0
+  await ok(like(true, author))
+  await ok(like(true, author))
+  assert.equal((await a.next('patch')).id, item.id, 'people reading along hear of it')
+  assert.deepEqual([(await read(author)).likes, (await read(author)).liked, (await read(fan)).liked], [1, true, false])
+  await ok(like(false, author))
+  assert.equal((await read(author)).likes, 0)
+
+  a.send({ t: 'report', id: item.id, reason: 'Spam or advertising' })
+  await a.settle()
+  await ok(post('/api/reply/report?board=art', { id, reason: '<made up>' }, author))
+  const corner = await claim(fan, {}, 'art')
+  await ok(post('/api/corner/report?board=art', { id: corner.id, reason: 'Sexual or violent' }, author))
+  const db = openDb(dbPath)
+  db.setAdmins(['Wren'])
+  db.close()
+  const reports = (await get<Report[]>('reports', author)).filter((r) => r.board === 'art')
+  assert.deepEqual(reports.map((r) => r.reasons), [['Something else'], ['Sexual or violent'], ['Spam or advertising']])
+  const clean = openDb(dbPath)
+  clean.setAdmins([])
+  clean.close()
+})
+
 test('deleting an account takes everything with it, on every board', async () => {
   const cookie = await signUp('Leaver')
   const friend = await signUp('Stayer')
@@ -334,7 +370,7 @@ test('deleting an account takes everything with it, on every board', async () =>
   const me = await join_(cookie, undefined, 'pets')
   await put(me, sticky({ x: 400, text: 'Bye soon' }))
   me.send({ t: 'like', id: theirs.id, on: true })
-  me.send({ t: 'report', id: theirs.id })
+  me.send({ t: 'report', id: theirs.id, reason: 'Hate or harassment' })
   await me.settle()
   await ok(post('/api/reply?board=pets', { id: theirs.id, text: 'hi' }, cookie))
   await ok(post('/api/boards/join', { id: 'pets', on: true }, cookie))
@@ -373,7 +409,7 @@ test('three reports from established accounts hide something until a moderator d
   const cookies = await Promise.all(names.map(signUp))
   const report = async (cookie: string) => {
     const c = await join_(cookie)
-    c.send({ t: 'report', id: item.id })
+    c.send({ t: 'report', id: item.id, reason: 'Hate or harassment' })
     await c.next('notice')
   }
   await Promise.all(cookies.map(report))
@@ -494,7 +530,7 @@ test('the prompt area starts fresh each day, and past days can be replayed', asy
   const bad = await put(a, sticky({ x: TODAY.x + 500, y: TODAY.y + 100, text: 'bad' }))
   for (const name of ['Rep1', 'Rep2', 'Rep3']) {
     const r = await join_(cookieOf(await post('/api/login', { name, password: 'correct horse' })))
-    r.send({ t: 'report', id: bad.id })
+    r.send({ t: 'report', id: bad.id, reason: 'Hate or harassment' })
     await r.next('notice')
   }
   await a.settle()
@@ -607,7 +643,10 @@ test('boards are separate places with people, posts, prompts and corners of thei
   await elsewhere.settle()
   assert.deepEqual((await get<Post[]>('posts?board=startups')).map((p) => [p.text, p.likes]), [['Who needs a designer?', 0]])
   assert.deepEqual(await get<Post[]>('posts?board=music'), [])
-  assert.notEqual(asker.hello.today.prompt, visitor.hello.today.prompt)
+  // Only the world has a page in the middle. The others start empty, and people arrive where something was written.
+  assert.ok(asker.hello.today.prompt === '' || visitor.hello.today.prompt === '')
+  const fresh = (await join_('', undefined, 'games')).hello
+  assert.deepEqual([fresh.today, fresh.games, fresh.start], [{ day: '', prompt: '' }, [], null])
 
   // Joining one, and what has been asked there since the last visit.
   assert.equal((await post('/api/boards/join', { id: 'startups', on: true })).status, 401)

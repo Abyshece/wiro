@@ -200,7 +200,24 @@ export const cornerTabAt = (sx: number, sy: number) =>
 
 const HEART = new Path2D('M12 20S4 15 4 9.5A4 4 0 0112 8a4 4 0 018 1.5C20 15 12 20 12 20z')
 const BUBBLE = new Path2D('M4 5h16v11.5h-8.5L7 20.5v-4H4z')
-/** Likes and replies, on the lower right corner of whatever got them. */
+const SHOWN = 3000
+function drawFound() {
+  const { found, camera } = state
+  if (!found) return
+  const age = performance.now() - found.from
+  if (age > SHOWN) return void (state.found = null)
+  const pad = (10 + 5 * Math.sin(age / 160)) / camera.z
+  ctx.globalAlpha = Math.min(1, (SHOWN - age) / 600)
+  ctx.strokeStyle = ACCENT
+  ctx.lineWidth = 4 / camera.z
+  ctx.beginPath()
+  ctx.roundRect(found.x - pad, found.y - pad, found.w + pad * 2, found.h + pad * 2, 10 / camera.z)
+  ctx.stroke()
+  ctx.globalAlpha = 1
+  redraw()
+}
+
+/** Likes and comments, on the lower right corner of whatever got them. */
 function drawCounts() {
   ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0)
   ctx.font = `600 12px ${FONT}`
@@ -293,7 +310,7 @@ function render() {
   scale = state.camera.z * devicePixelRatio
   drawBackground()
   const view = viewBox()
-  if (state.board && overlaps(PLAZA, view)) drawPlaza(ctx)
+  if (state.today.day && overlaps(PLAZA, view)) drawPlaza(ctx)
   drawCorners()
   for (const item of state.items.values()) if (overlaps(item, view, item.size)) drawItem(item)
   for (const item of state.pending.values()) drawItem(item)
@@ -326,6 +343,7 @@ function render() {
       ctx.stroke()
     }
   }
+  drawFound()
   drawCounts()
   drawTabs()
   drawCursors()

@@ -1,8 +1,9 @@
 import { BOARD, MAX_OPAQUE, MAX_POINTS, MAX_SIZE, overlaps, type Box, type Draft, type Item, type Patch } from '../shared/protocol.ts'
-import { add, remember, remove, undo, update, vote } from './actions.ts'
+import { add, likeOnce, remember, remove, undo, update, vote } from './actions.ts'
 import { pan, showAll, zoomTo } from './camera.ts'
 import { edit } from './editor.ts'
 import { send } from './net.ts'
+import { burst } from './dom.ts'
 import { canResize, canvas, cornerTabAt, itemAt, redraw, toWorld } from './render.ts'
 import { partAt } from './cards.ts'
 import { cellAt } from './plaza.ts'
@@ -18,11 +19,14 @@ type Gesture =
 
 let gesture: Gesture | null = null
 let spaceDown = false
+/** When the last tap was, to tell two quick ones from two separate ones. */
+let lastTap = 0
+const DOUBLE = 350
 let lastCursor = 0
 let last = { x: 0, y: 0 }
 const pointers = new Map<number, { x: number; y: number }>()
 
-let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void; openCorner: (id: number) => void; cleanUp: (box: Box) => void; openAsk: (kind: 'question' | 'poll', x: number, y: number) => void; openReplies: (item: Item) => void; toast: (text: string) => void }
+let ui: { setTool: (t: Tool) => void; askToSignUp: () => void; selectionChanged: () => void; openCorner: (id: number) => void; cleanUp: (box: Box) => void; openAsk: (kind: 'question' | 'poll', x: number, y: number) => void; openThread: (item: Item, write: boolean) => void; closeThread: () => void; toast: (text: string) => void }
 export const onInput = (h: typeof ui) => void (ui = h)
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
@@ -99,7 +103,9 @@ canvas.addEventListener('pointerdown', (e) => {
     const hit = itemAt(x, y)
     const part = hit && partAt(hit, x, y)
     const tap = part === undefined ? undefined : () => {
-      if (part === 'answers') ui.openReplies(hit!)
+      if (performance.now() - lastTap < DOUBLE) return // or a double click would vote and take it back
+      lastTap = performance.now()
+      if (part === 'answers') ui.openThread(hit!, true)
       else if (state.me) vote(hit!, part)
       else ui.askToSignUp()
     }
@@ -252,8 +258,10 @@ function endPointer(e: PointerEvent) {
   gesture = null
   canvas.style.cursor = ''
   if (!g) return
-  if (g.do === 'pan') g.tap?.()
-  else if (g.do === 'pen') {
+  if (g.do === 'pan') {
+    if (g.tap) g.tap()
+    else if (state.selected === null && Math.hypot(e.clientX - g.x, e.clientY - g.y) < 6) ui.closeThread()
+  } else if (g.do === 'pen') {
     finishStroke()
     const { x, y } = toWorld(e.clientX, e.clientY)
     sendCursor(x, y, true)
@@ -270,16 +278,30 @@ function endPointer(e: PointerEvent) {
     remember(g.before)
     sendDrag(g)
   } else g.tap?.()
+  // Phones don't all send a double click.
+  if (e.pointerType === 'touch' && state.tool === 'select' && Math.hypot(e.clientX - touched.x, e.clientY - touched.y) < 24 && performance.now() - touched.at < DOUBLE) likeAt(e)
+  touched = { x: e.clientX, y: e.clientY, at: performance.now() }
   redraw()
+}
+let touched = { x: 0, y: 0, at: 0 }
+
+/** Likes what's there. Returns someone's own thing instead, as that can't be liked. */
+function likeAt({ clientX, clientY }: { clientX: number; clientY: number }) {
+  const { x, y } = toWorld(clientX, clientY)
+  const hit = cellAt(x, y) ? undefined : itemAt(x, y)
+  if (!hit || partAt(hit, x, y) !== undefined) return
+  if (!state.me) return ui.askToSignUp()
+  if (hit.owner === state.me.id) return hit
+  likeOnce(hit)
+  burst(clientX, clientY)
 }
 canvas.addEventListener('pointerup', endPointer)
 canvas.addEventListener('pointercancel', endPointer)
 
 canvas.addEventListener('dblclick', (e) => {
   if (state.tool !== 'select') return
-  const { x, y } = toWorld(e.clientX, e.clientY)
-  const hit = itemAt(x, y)
-  if (hit) editItem(hit)
+  const mine = likeAt(e)
+  if (mine) editItem(mine)
 })
 
 export function editItem(item: Item) {
@@ -323,6 +345,7 @@ addEventListener('keydown', (e) => {
   } else if (key === '1' && e.shiftKey || key === '!') showAll()
   else if (key === 'escape') {
     select(null)
+    ui.closeThread()
     ui.setTool('select')
   } else if ((key === 'delete' || key === 'backspace') && sel && canDelete(sel)) remove(sel)
   else if (key === 'enter' && sel && e.target === canvas) {

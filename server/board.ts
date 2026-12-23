@@ -1,9 +1,8 @@
 import type { WebSocket } from 'ws'
 import {
-  BOARD, INK_COLORS, MAX_HEIGHT, MAX_REPLY, PLAZA, SQUIGGLES, TABLES, TODAY, contains, overlaps, plotsOf, tilesOf,
+  BOARD, DAILY, INK_COLORS, MAX_HEIGHT, MAX_REPLY, PLAZA, REASONS, SQUIGGLES, TABLES, TODAY, contains, overlaps, plotsOf, tilesOf,
   type Box, type ClientMessage, type Corner, type Cursor, type Day, type Draft, type Found, type Item, type Me, type Patch, type Post, type Replay, type Reply, type Report, type ServerMessage,
 } from '../shared/protocol.ts'
-import { boardOf } from '../shared/boards.ts'
 import { plain } from '../shared/cities.ts'
 import { PROMPTS } from '../shared/prompts.ts'
 import type { Db, User } from './db.ts'
@@ -64,6 +63,7 @@ export function createHub(db: Db) {
   }
 }
 
+const reasonOf = (v: unknown) => REASONS.find((r) => r === v) ?? 'Something else'
 const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10)
 
 const known = new WeakMap<Item, { text: string; plain: string }>()
@@ -96,7 +96,8 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
   const dirty = new Map<number, Item>()
   const removed = new Set<number>()
   let nextCid = 1
-  let today: Day = db.days(id)[0] ?? { day: '', prompt: '' }
+  const daily = id === DAILY
+  let today: Day = (daily && db.days(id)[0]) || { day: '', prompt: '' }
   const games = createGames((game) => toAll({ t: 'game', game }))
 
   const { mayAdd, mayUpdate, mayReport, mayLike, mayPlay } = hub
@@ -241,15 +242,14 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
   /** At midnight UTC the prompt's area starts fresh. What was there stays in the archive, to watch later. */
   function turnDay() {
     const day = dayOf(now())
-    if (day <= today.day) return
+    if (!daily || day <= today.day) return
     if (today.day) {
       const done = [...items.values()].filter((i) => [TODAY, ...SQUIGGLES].some((b) => contains(b, i)))
       flush()
       db.archive(done, today.day)
       remove(done, true)
     }
-    const prompts = PROMPTS[boardOf(id)!.city ? 'city' : id]
-    db.startDay(id, day, prompts[Math.floor(Date.parse(day) / DAY) % prompts.length])
+    db.startDay(id, day, PROMPTS[Math.floor(Date.parse(day) / DAY) % PROMPTS.length])
     today = db.day(id, day)!
     toAll({ t: 'today', today })
   }
@@ -268,7 +268,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
 
   /** Why someone can't put something here, or nothing if they can. */
   function refusal(box: Box, user: number) {
-    if (TABLES.some((t) => overlaps(t, box))) return 'That’s in the way of the game tables.'
+    if (daily && TABLES.some((t) => overlaps(t, box))) return 'That’s in the way of the game tables.'
     const corner = corners.refusing(box, user)
     return corner && `${corner.by} chooses who can draw in “${corner.name}”.`
   }
@@ -324,7 +324,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
     }
 
     if (m.t === 'play') {
-      const why = mayPlay(me.id) ? games.play(me, m.table, m.cell) : undefined
+      const why = daily && mayPlay(me.id) ? games.play(me, m.table, m.cell) : undefined
       return why ? send(c, { t: 'notice', text: why }) : undefined
     }
 
@@ -333,7 +333,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
     if (m.t === 'report') {
       if (!mayReport(me.id)) return send(c, { t: 'notice', text: 'You’ve sent a lot of reports. Try again in a minute.' })
       flush() // the report row points at the item row
-      if (db.report(item.id, me.id, now() - c.since >= DAY) >= REPORTS_TO_HIDE) hide(item)
+      if (db.report(item.id, me.id, now() - c.since >= DAY, reasonOf(m.reason)) >= REPORTS_TO_HIDE) hide(item)
       return send(c, { t: 'notice', text: 'Reported. A moderator will look at it.' })
     }
     const mine = item.owner === me.id
@@ -360,6 +360,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
     }
   }
 
+  const boxOf = (i: Item | undefined) => (i ? { x: i.x, y: i.y, w: i.w, h: i.h } : null)
   function connect(ws: WebSocket, user: User | undefined) {
     const me = asMe(user)
     const c: Client = { ws, cid: nextCid++, me, since: user?.created ?? 0, name: me?.name ?? 'Guest', color: me?.color ?? '#868E96', tiles: new Set(), cursor: null }
@@ -367,7 +368,9 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
     hub.clients.add(c)
     sawBoard(c)
     send(c, {
-      t: 'hello', me, cid: c.cid, today, games: games.all(), height,
+      t: 'hello', me, cid: c.cid, today, games: daily ? games.all() : [], height,
+      // Without a page in the middle, people arrive where something was written last.
+      start: daily ? null : boxOf([...items.values()].findLast((i) => i.text && !hidden.has(i.id) && !corners.around(i))),
       corners: [...corners.all.values()].map((k) => asCorner(k, me)),
       liked: me ? db.likedBy(me.id) : [],
       voted: me ? db.votedBy(me.id) : [],
@@ -428,13 +431,13 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
     flush()
   }, 1000)
 
-  const asReply = (r: Omit<Reply, 'canDelete'>, user: User | undefined): Reply => {
+  const asReply = (r: Omit<Reply, 'canDelete' | 'liked'>, user: User | undefined, liked?: Set<number>): Reply => {
     const item = items.get(r.item)
-    return { ...r, canDelete: !!user && (r.user === user.id || !!user.admin || (!!item && mayTidy(user, item))) }
+    return { ...r, liked: !!liked?.has(r.id), canDelete: !!user && (r.user === user.id || !!user.admin || (!!item && mayTidy(user, item))) }
   }
   function findReply(id: number) {
     const reply = db.reply(id)
-    if (!reply) throw new HttpError(404, 'That reply is gone.')
+    if (!reply) throw new HttpError(404, 'That comment is gone.')
     return reply
   }
 
@@ -464,11 +467,11 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
     reports(): Report[] {
       const board = id
       return [
-        ...db.reportedReplies().flatMap((r) => (items.has(r.item) || db.archivedItem(r.item, id) ? [{ board, reply: asReply(r, undefined), count: 1 }] : [])),
-        ...db.cornerReports().flatMap((r) => (corners.all.has(r.id) ? [{ board, corner: asCorner(corners.all.get(r.id)!, null), count: r.count }] : [])),
+        ...db.reportedReplies().flatMap(({ reply: r, reasons }) => (items.has(r.item) || db.archivedItem(r.item, id) ? [{ board, reply: asReply(r, undefined), count: 1, reasons }] : [])),
+        ...db.cornerReports().flatMap((r) => (corners.all.has(r.id) ? [{ board, corner: asCorner(corners.all.get(r.id)!, null), count: r.count, reasons: r.reasons }] : [])),
         ...db.reports().flatMap((r) => {
           const found = items.has(r.id) ? { item: items.get(r.id)!, day: null } : db.archivedItem(r.id, id)
-          return found ? [{ board, ...found, count: r.count, hidden: r.trusted >= REPORTS_TO_HIDE }] : []
+          return found ? [{ board, ...found, count: r.count, reasons: r.reasons, hidden: r.trusted >= REPORTS_TO_HIDE }] : []
         }).slice(0, 100),
       ]
     },
@@ -513,7 +516,18 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
       },
     },
     social: {
-      replies: (user: User | undefined, id: number) => db.replies(id).map((r) => asReply(r, user)),
+      replies(user: User | undefined, id: number) {
+        const liked = user && db.likedReplies(user.id, id)
+        return db.replies(id).map((r) => asReply(r, user, liked))
+      },
+      likeReply(user: User, id: number, on: boolean) {
+        const reply = findReply(id)
+        if (reply.user === user.id) throw new HttpError(400, 'You can’t like your own comment.')
+        if (!mayLike(user.id)) throw new HttpError(429, 'That was a lot at once. Wait a few seconds.')
+        db.setReplyLike(id, user.id, on)
+        const item = items.get(reply.item)
+        if (item) showCounts(item, db.counts(item.id)) // so anyone reading along sees it
+      },
       reply(user: User, id: number, input: unknown) {
         const item = items.get(id)
         if (!item || hidden.has(id)) throw new HttpError(404, 'That’s no longer on the board.')
@@ -521,7 +535,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
         if (!text || text.length > MAX_REPLY) throw new HttpError(400, `Write up to ${MAX_REPLY} characters.`)
         const { total, same } = db.repliesBy(user.id, text)
         if (text.length >= 8 && (same ?? 0) >= MAX_COPIES) throw new HttpError(429, `You’ve already said that ${MAX_COPIES} times.`)
-        if (total >= MAX_REPLIES_FIRST_DAY && now() - user.created < DAY) throw new HttpError(429, 'New accounts can only reply so much on their first day. You can say more tomorrow.')
+        if (total >= MAX_REPLIES_FIRST_DAY && now() - user.created < DAY) throw new HttpError(429, 'New accounts can only comment so much on their first day. You can say more tomorrow.')
         flush() // the reply row points at the item row
         db.addReply(id, user.id, text, now())
         recount(item)
@@ -533,7 +547,7 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
         const item = items.get(reply.item)
         if (item) recount(item)
       },
-      reportReply: (id: number) => db.reportReply(findReply(id).id),
+      reportReply: (id: number, reason: unknown) => db.reportReply(findReply(id).id, reasonOf(reason)),
       /** Reading the list marks it as read. */
       news(user: User) {
         const list = db.news(user.id)
@@ -566,9 +580,9 @@ export function createBoard(id: string, db: Db, hub: Hub, now: () => number) {
         if (!corner || (corner.owner !== user.id && !user.admin)) throw new HttpError(403, 'That isn’t your corner.')
         dropCorner(id)
       },
-      report(user: User, id: number) {
+      report(user: User, id: number, reason: unknown) {
         if (!corners.all.has(id)) throw new HttpError(404, 'That corner is gone.')
-        db.reportCorner(id, user.id)
+        db.reportCorner(id, user.id, reasonOf(reason))
       },
     },
     /** Takes everything someone made off this board, with their corner, and disconnects them. */

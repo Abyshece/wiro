@@ -35,6 +35,8 @@ export const state = {
   unread: 0,
   /** The area being marked out to clean up. */
   claim: null as Box | null,
+  /** What someone was just taken to, outlined for a moment so they see it at once. */
+  found: null as (Box & { from: number }) | null,
   tiles: new Set<number>(),
   /** How much of the right side of the screen is behind the list of posts, in pixels. */
   covered: 0,

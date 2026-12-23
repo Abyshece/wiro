@@ -142,13 +142,29 @@ dialog.sheet:not([open]) { display: none; }
 .counted, .context .liked { display: flex; align-items: center; gap: 5px; height: 40px; min-width: 38px; justify-content: center; padding: 0 8px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .counted:hover { background: #f1f2f5; }
 .liked svg { color: #e5484d; fill: currentColor; }
-.replies ul { max-height: 45vh; }
-.replies li { align-items: start; padding: 10px 0; gap: 8px; }
-.replies li div { min-width: 0; overflow-wrap: anywhere; }
-.replies li p { margin-top: 2px; }
-.replies li button { padding: 0 4px; color: var(--soft); font-size: 13px; flex: none; }
-.replies form { grid-template-columns: 1fr auto; gap: 8px; }
-.replies form input { min-width: 0; }
+.thread { position: fixed; left: 0; top: 0; width: 300px; padding: 12px 14px; flex-direction: column; align-items: stretch; gap: 8px; }
+.thread.away { visibility: hidden; }
+.thread header > * { min-height: 0; }
+.thread header { position: static; display: flex; align-items: center; justify-content: space-between; margin: -4px -6px 0 0; }
+.thread h2 { margin: 0; font-size: 16px; }
+.thread ul { list-style: none; margin: 0; padding: 0; max-height: min(320px, 40vh); overflow: auto; }
+.thread li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.thread li p { margin: 2px 0; }
+.thread small, .thread .none { color: var(--soft); font-size: 13px; }
+.thread li footer { display: flex; gap: 14px; }
+.thread li button { display: flex; align-items: center; gap: 4px; min-height: 28px; padding: 0; color: var(--soft); font-size: 13px; font-weight: 600; }
+.thread li button svg { width: 17px; height: 17px; }
+.thread li button.liked { color: #e5484d; }
+.thread li button.liked svg { fill: currentColor; }
+.thread form { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.thread input { min-width: 0; padding: 9px 11px; border: 1px solid #b9bec9; border-radius: 8px; font-size: 16px; }
+.burst { position: fixed; z-index: 5; margin: -32px; width: 64px; height: 64px; color: #e5484d; pointer-events: none; animation: burst 0.8s ease-out forwards; }
+.burst svg { width: 100%; height: 100%; fill: currentColor; }
+@keyframes burst { 0% { transform: scale(0.3); opacity: 0; } 30% { transform: scale(1.15); opacity: 1; } 100% { transform: translateY(-46px) scale(0.9); opacity: 0; } }
+.home { border-radius: 8px; padding: 4px 0; }
+.home:hover { background: #f1f2f5; }
+.boards h3 { margin: 18px 0 10px; font-size: 17px; }
+.reports li small { color: var(--soft); }
 
 .replay { width: min(900px, calc(100vw - 24px)); max-height: none; padding: 16px; }
 .replay canvas { display: block; width: auto; height: auto; max-width: 100%; max-height: calc(100dvh - 150px); margin: auto; border-radius: 8px; border: 1px solid var(--line); }
@@ -237,7 +253,10 @@ dialog.sheet:not([open]) { display: none; }
 @media (max-width: 1250px) { .today { top: 68px; max-width: min(640px, calc(100vw - 24px)); } #today { top: 124px; } .toasts { top: 126px; } .posts { top: 124px; } }
 @media (max-width: 700px) {
   header > :first-child { min-width: 0; }
-  header .panel .logo, .today .search-button span { display: none; }
+  .today .search-button span { display: none; }
+  header .home .logo { gap: 0; padding: 0 2px 0 4px; font-size: 0; }
+  header .home .logo svg { margin: 0; }
+  .thread, .thread.away { left: 12px; right: 12px; top: auto; bottom: 76px; width: auto; visibility: visible; }
   .today .search-button { padding: 0 10px; }
   .account .plain { white-space: nowrap; }
   .boards { padding: 14px 16px 20px; }

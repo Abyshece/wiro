@@ -3,14 +3,15 @@ import { like, remember, remove, undo, update } from './actions.ts'
 import { accountDialog, openAccount, recoveryDialog } from './account.ts'
 import { authDialog, openAuth } from './auth.ts'
 import { enterCorner, flyTo, showAll, showBox, zoomTo } from './camera.ts'
-import { attempt, avatar, h, icon, iconButton, logo, swatches, toast, toasts } from './dom.ts'
+import { attempt, avatar, h, icon, iconButton, swatches, toast, toasts } from './dom.ts'
 import { SHORTCUTS, canDelete, editItem, select } from './input.ts'
 import { api, reconnect, send } from './net.ts'
-import { loadNews, newsBox, openReplies, repliesDialog } from './replies.ts'
+import { closeThread, isPhone, isShown, loadNews, newsBox, openThread, thread } from './replies.ts'
+import { openReport, reportDialog } from './report.ts'
 import { openReplay, replayDialog } from './replay.ts'
 import { boardOf } from '../shared/boards.ts'
 import { askDialog } from './ask.ts'
-import { boardsDialog, onChooseCity, openBoards, visit } from './boards.ts'
+import { boardsDialog, homeButton, onChooseCity, openBoards, visit } from './boards.ts'
 import { citiesDialog, openCities } from './cities.ts'
 import { searchButton, searchDialog } from './search.ts'
 import { postsButton, postsPanel } from './posts.ts'
@@ -230,7 +231,7 @@ function showSomeonesCorner(c: Corner) {
     h('p', {}, `${c.by}’s corner. ${c.open ? 'Everyone can draw here.' : c.can ? 'You’re invited to draw here.' : 'Only people they invite can draw here.'}`),
     h('button', { class: 'primary', click: () => (cornerDialog.close(), showBox(c, 4)) }, 'Take a look'),
     h('footer', {},
-      h('button', { class: 'plain', click: () => (state.me ? void attempt(api('corner/report', { id: c.id }), () => (cornerDialog.close(), toast('Reported. A moderator will look at it.'))) : (cornerDialog.close(), openAuth('signup'))) }, 'Report'),
+      h('button', { class: 'plain', click: () => (cornerDialog.close(), openReport(`“${c.name}”`, (reason) => attempt(api('corner/report', { id: c.id, reason }), () => toast('Reported. A moderator will look at it.')))) }, 'Report'),
       ...(state.me?.admin ? [h('button', { class: 'danger', click: () => attempt(api('corner/give-up', { id: c.id }), () => cornerDialog.close()) }, 'Remove corner')] : []),
       h('button', { class: 'plain', click: () => cornerDialog.close() }, 'Close'),
     ),
@@ -242,7 +243,7 @@ export function acceptInvite(id: number, key: string) {
   const corner = state.corners.get(id)
   if (!corner) return toast('That corner is gone.')
   enterCorner(corner)
-  if (!state.me) return openAuth('signup', `${corner.by} invited you to “${corner.name}”`)
+  if (!state.me) return openAuth('signup', { title: `${corner.by} invited you to “${corner.name}”` })
   history.replaceState(null, '', `#${state.board}`)
   if (corner.owner !== state.me.id) attempt(api('corner/join', { id, key }), () => toast(`You can draw in “${corner.name}” now.`))
 }
@@ -261,14 +262,14 @@ async function openReports() {
     const it =
       'item' in r ? { ...r.item, what: r.item.kind, ref: { itemId: r.item.id }, drop: 'reports/delete' }
       : 'corner' in r ? { ...r.corner, what: 'corner', text: r.corner.name, ref: { cornerId: r.corner.id }, drop: 'corner/give-up' }
-      : { ...r.reply, what: 'reply', owner: r.reply.user, ref: { replyId: r.reply.id }, drop: 'reply/delete' }
+      : { ...r.reply, what: 'comment', owner: r.reply.user, ref: { replyId: r.reply.id }, drop: 'reply/delete' }
     const look = () => {
       reportsDialog.close()
       if ('item' in r && r.day) openReplay(r.day, false, r.board)
-      else if ('w' in it) visit(r.board, it, 'corner' in r ? 2 : undefined)
+      else if ('w' in it) visit(r.board, it, 'corner' in r)
     }
     const el = h('li', {},
-      h('div', {}, h('b', {}, it.by), ` · ${it.what} on ${boardOf(r.board)?.name} · ${r.count} ${r.count === 1 ? 'report' : 'reports'}${'hidden' in r && r.hidden ? ' · hidden for now' : ''}`, h('p', {}, it.text)),
+      h('div', {}, h('b', {}, it.by), ` · ${it.what} on ${boardOf(r.board)?.name} · ${r.count} ${r.count === 1 ? 'report' : 'reports'}${'hidden' in r && r.hidden ? ' · hidden for now' : ''}`, h('p', {}, it.text), ...(r.reasons.length ? [h('small', {}, r.reasons.join(' · '))] : [])),
       ...('reply' in r ? [] : [h('button', { click: look }, 'Look')]),
       h('button', { click: () => attempt(api('reports/keep', it.ref, r.board), () => el.remove()) }, 'Keep'),
       h('button', { click: () => attempt(api(it.drop, { ...it.ref, id: it.id }, r.board), () => el.remove()) }, 'Delete'),
@@ -324,6 +325,7 @@ export function selectionChanged() {
   const item = selectedItem()
   context.hidden = !item
   if (!item) return
+  if (!isShown(item.id)) item.replies && !isPhone() ? openThread(item, false) : closeThread()
   const mine = item.owner === state.me?.id
   const parts: Node[] = []
   if (mine && item.kind !== 'emoji') {
@@ -340,9 +342,9 @@ export function selectionChanged() {
   const likes = item.likes ? String(item.likes) : ''
   if (mine) parts.push(...(item.likes ? [h('span', { class: 'liked' }, icon('heart'), likes)] : []))
   else parts.push(h('button', { class: liked ? 'counted liked' : 'counted', label: 'Like', 'aria-pressed': liked, click: () => (state.me ? like(item) : openAuth('signup')) }, icon('heart'), likes))
-  parts.push(h('button', { class: 'counted', label: 'Replies', click: () => openReplies(item) }, icon('reply'), item.replies ? String(item.replies) : ''))
+  parts.push(h('button', { class: 'counted', label: 'Comments', click: () => openThread(item, true) }, icon('reply'), item.replies ? String(item.replies) : ''))
   if (canDelete(item)) parts.push(iconButton('trash', 'Delete', () => remove(item)))
-  if (!mine) parts.push(iconButton('flag', 'Report', () => (state.me ? void send({ t: 'report', id: item.id }) : openAuth('signup'))))
+  if (!mine) parts.push(iconButton('flag', 'Report', () => openReport(`${item.by}’s post`, (reason) => void send({ t: 'report', id: item.id, reason }))))
   const corner = myCorner()
   if (!mine && corner && overlaps(corner, item))
     parts.push(h('button', { class: 'danger', label: `Block ${item.by} from your corner and clear what they put there`, click: () => attempt(api('corner/block', { id: item.owner }), () => toast(`${item.by} can’t draw in your corner any more.`)) }, 'Block'))
@@ -376,7 +378,7 @@ export const showBoard = () => {
 
 document.querySelector('#ui')!.append(
   h('header', {},
-    h('div', { class: 'panel' }, logo(), boardButton, count),
+    h('div', { class: 'panel' }, homeButton(), boardButton, count),
     h('div', { class: 'panel' }, faces, h('button', { class: 'share', label: 'Copy a link to this spot', click: shareSpot }, icon('link'), h('span', {}, 'Share')), account),
   ),
   h('div', { class: 'panel today' }, searchButton(), postsButton, todayPill),
@@ -387,10 +389,10 @@ document.querySelector('#ui')!.append(
     zoomLabel,
     iconButton('plus', 'Zoom in', () => zoomTo(state.camera.z * 1.25)),
   ),
-  context, joinBar, offline, postsPanel, todayMenu, boardsDialog, citiesDialog, searchDialog, askDialog, peopleList, accountMenu, authDialog, accountDialog, recoveryDialog, reportsDialog, cornerDialog, repliesDialog, replayDialog, toasts,
+  context, joinBar, offline, postsPanel, todayMenu, boardsDialog, citiesDialog, searchDialog, askDialog, peopleList, accountMenu, authDialog, accountDialog, recoveryDialog, reportsDialog, cornerDialog, thread, reportDialog, replayDialog, toasts,
 )
 onChooseCity(openCities)
-boardsDialog.querySelector('ul')!.before(searchButton('Search all boards, like “Barcelona itinerary”'))
+boardsDialog.querySelector('section')!.before(searchButton('Search all boards, like “Barcelona itinerary”'))
 setTool('select')
 showAccount()
 selectionChanged()
